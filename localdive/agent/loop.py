@@ -29,6 +29,7 @@ KNOWLEDGE = ("Useful facts: Chrome/Edge private (incognito, 'gizli') window = ct
              "web_search with site 'spotify' opens the Spotify app's search results for a song or artist; "
              "Windows Start search = win, then type the app name, then enter. In Spotify search results, start the top "
              "result with its own green play button, not the play/pause button in the bottom player bar.")
+DECLINED = "Onay verilmedi; durdum."
 STUCK_LIMIT = 4
 STUCK = "Ajan takıldı: üst üste 4 adım uygulanamadı"
 VERIFY_SCHEMA = {
@@ -565,6 +566,8 @@ class Agent:
                         self._settle(name in ("open_url", "web_search"), None)
                     self._note_task_window()
                 else:
+                    if why == tools.DECLINED_MESSAGE:
+                        return False, DECLINED
                     history.append(f"step {index}: tool failed: {why}")
                 continue
             else:
@@ -625,6 +628,11 @@ class Agent:
                                 action = replace(action, kind="click", text="")
                         else:
                             status, why = "declined", "user declined: " + (verdict.reason or action.target)
+            if status == "declined":
+                # "No" (or no answer) means the user does not want this; asking again and again was
+                # the worst part of a run (the same text confirm three times).
+                rec(status)
+                return False, DECLINED
             if status in ("blocked", "declined"):
                 rec(status)
                 history.append(f"step {index}: {status}: {why}")

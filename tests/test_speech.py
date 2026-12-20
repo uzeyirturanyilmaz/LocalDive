@@ -8,6 +8,11 @@ import numpy as np
 import pytest
 
 import localdive.speech as speech_module
+
+
+@pytest.fixture(autouse=True)
+def utterances_in_tmp(tmp_path, monkeypatch):
+    monkeypatch.setattr(speech_module, "UTTERANCE_DIR", tmp_path / "utterances")
 from localdive.config import ROOT, load_settings
 from localdive.speech import SR, BLOCK, Speech, UtteranceDetector, _Partial, _looks_complete, wake_split
 
@@ -285,3 +290,22 @@ def test_real_recordings(speech):
 def test_is_hallucination(text, expected):
     from localdive.speech import is_hallucination
     assert is_hallucination(text) is expected
+
+
+def test_save_utterance_keeps_only_the_newest(tmp_path):
+    from localdive.speech import save_utterance
+    for i in range(4):
+        save_utterance(np.zeros(1600, np.float32), f"söz {i}", tmp_path, keep=2)
+        time.sleep(0.002)
+    assert len(list(tmp_path.glob("*.wav"))) == 2 and len(list(tmp_path.glob("*.json"))) == 2
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Üçüncü şarkısını çal. Hey Local Die.", (True, "Üçüncü şarkısını çal")),
+    ("Sesi biraz kıs lütfen LocalDive", (True, "Sesi biraz kıs lütfen")),
+    ("Hey lokal dayv aç", (True, "aç")),
+    ("Bugün local bir dükkana gittik", (False, "Bugün local bir dükkana gittik")),
+    ("Spotify aç", (False, "Spotify aç")),
+])
+def test_wake_phrase_anywhere_but_not_the_word_local(text, expected):
+    assert wake_split(text) == expected

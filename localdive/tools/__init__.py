@@ -64,6 +64,7 @@ _MEDIA_LABELS = dict(play_pause="Oynat / Duraklat", next="Sonraki", previous="Ö
 _KEY_ALIASES = {"control": "ctrl", "return": "enter", "escape": "esc"}
 _MODIFIER_ORDER = {"ctrl": 0, "alt": 1, "shift": 2, "win": 3}
 STOPPED = "Kullanıcı durdurdu"
+DECLINED_MESSAGE = "Onay verilmedi."
 
 
 def tool_label(name: str, args: dict) -> str:
@@ -261,7 +262,7 @@ def run_tool(name: str, args: dict, ctx: ToolContext) -> ToolResult:
             label = tool_label(name, args) if kind == "text" else verdict.reason
             focused_id = _focused_id() if kind == "text" else None
             if not ctx.confirm(kind, label):
-                return ToolResult(False, STOPPED if ctx._stopped() else "Onay verilmedi.")
+                return ToolResult(False, STOPPED if ctx._stopped() else DECLINED_MESSAGE)
             refreshed, current_identity = check()
             if refreshed.kind == "block":
                 return ToolResult(False, refreshed.reason)

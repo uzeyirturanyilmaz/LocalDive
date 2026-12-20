@@ -91,6 +91,13 @@ def stop_requested(text: str, task_running: bool = False) -> bool:
 PLAY = re.compile(r"(?:cal|oynat|dinle|play)\w*")
 FILLER = set("bir bu su o ve ile da de ta te icin lutfen bana beni misin musun mi mu simdi hemen "
              "the a an to on in at for please me my and now".split())
+# Case endings left over after an apostrophe ("Spotify'dan" -> "spotify", "dan").
+SUFFIXES = set("dan den tan ten nda nde ndan nden yi yu ya ye nin nun yla yle la le dir dur".split())
+# Words a bare playback/volume request is made of; anything else ("üçüncü") needs the screen.
+MEDIA_WORDS = set("ses sesi sesini muzik muzigi muzigin sarki sarkiyi sarkiya sonraki onceki biraz kis kis "
+                  "artir azalt yukselt alcalt durdur duraklat devam ettir et gec kapat ac tamamen "
+                  "stop pause resume continue next previous skip music song track volume up down mute unmute "
+                  "turn louder quieter".split())
 
 
 NOUN_SUFFIX = re.compile(r"(?:masini|mesini|masina|mesine|masi|mesi|ma|me)$")
@@ -102,6 +109,13 @@ def _is_action(word: str) -> bool:
         return True
     stem = NOUN_SUFFIX.sub("", word)
     return stem != word and bool(ACTION.fullmatch(stem))
+
+
+def _names_a_target(text: str) -> bool:
+    """True when the request names where to act: an app/site/proper noun after the first word
+    ("ChatGPT'ye", "Not Defteri'ne", "Spotify") or a word with a case ending after an apostrophe."""
+    words = re.findall(r"[^\s,.!?;:]+", text)
+    return any("'" in w or "’" in w or (i > 0 and w[:1].isupper()) for i, w in enumerate(words))
 
 
 def covers(text: str, tool_calls: list[dict]) -> bool:
@@ -116,14 +130,18 @@ def covers(text: str, tool_calls: list[dict]) -> bool:
                 if isinstance(item, str):
                     arg_words.update(w for w in normalize(item).split() if len(w) >= 3)
     names = {call.get("name") for call in tool_calls}
+    words = normalize(text).split()
     if names == {"media"}:
-        return True  # playback / volume keys are the whole request
-    for word in normalize(text).split():
+        # Playback/volume keys are the whole request only when nothing else is asked ("sesi kıs");
+        # "üçüncü şarkısını çal" was "finished" by pressing next.
+        return all(w in MEDIA_WORDS or w in FILLER or w in SUFFIXES or len(w) < 3 or _is_action(w)
+                   for w in words)
+    for word in words:
         if PLAY.fullmatch(word):
             if "media" not in names:
                 return False
             continue
-        if len(word) < 3 or word in FILLER or _is_action(word):
+        if len(word) < 3 or word in FILLER or word in SUFFIXES or _is_action(word):
             continue
         if not any(word.startswith(a) or a.startswith(word) for a in arg_words):
             return False
@@ -150,7 +168,7 @@ def route(text: str, llm, context: dict) -> Route:
             "Classify this Turkish or English utterance. Chat is small talk; question is information "
             "or creative writing for the conversation; task requests an action on the computer. "
             "For tasks preserve the original goal and literal wording in task_text. "
-            "Stopping or pausing music is media play_pause, not mute. A browser request without a name ('tarayıcı', 'browser') means default_browser. "
+            "Stopping or pausing music is media play_pause, not mute. 'recent' lists this session's latest commands and their results: use it for references ('üçüncü şarkı' = the third result of the last search, 'onu', 'aynısını'). A browser request without a name ('tarayıcı', 'browser') means default_browser. "
             "Select only listed tools with {name, args}. Set needs_vision if tools alone cannot "
             "finish the whole task. If the user wants newly composed text written into an app, "
             "use task with creative=true, and leave the text argument of type_text empty. "
@@ -169,7 +187,8 @@ def route(text: str, llm, context: dict) -> Route:
         {"role": "user", "content": json.dumps(
             {"text": text, "foreground_title": context.get("foreground_title", ""),
              "foreground_app": context.get("foreground_app", ""),
-             "previous_command": context.get("previous_command", ""), "default_browser": context.get("default_browser"), "tools": TOOL_SPECS},
+             "previous_command": context.get("previous_command", ""), "default_browser": context.get("default_browser"),
+             "recent": context.get("recent", []), "tools": TOOL_SPECS},
             ensure_ascii=False,
         )},
     ], schema=SCHEMA)
@@ -189,6 +208,17 @@ def route(text: str, llm, context: dict) -> Route:
         prompt = "Ne yapmamı istersin?" if lang == "tr" else "What would you like me to do?"
         if intent == "clarify" and reply and len(reply) <= 100 and reply.endswith("?") and reply.count("?") == 1:
             prompt = reply
+        return Route("clarify", prompt, [], False, text, False, confidence, lang)
+    named = _names_a_target(text)
+    if intent in ("chat", "question") and ACTION.search(normalized) and named and not text.rstrip().endswith("?"):
+        # "ChatGPT'ye merhaba, benim adım LocalDive mesajını gönder" was taken as a greeting.
+        intent, value = "task", {**value, "tool_calls": [], "needs_vision": True}
+    elif intent == "task" and value.get("creative") is True and not named:
+        # "Bana kısa bir şiir yaz": nowhere to type it, so answer it on screen.
+        return Route("question", None, [], False, text, True, confidence, lang)
+    if intent in ("chat", "question") and len(normalized.split()) == 1:
+        # One stray word ("though.") is usually misheard speech: ask instead of answering at length.
+        prompt = "Anlayamadım, tekrar söyler misin?" if lang == "tr" else "Sorry, I didn't catch that. Say it again?"
         return Route("clarify", prompt, [], False, text, False, confidence, lang)
     calls = value.get("tool_calls")
     valid_calls = isinstance(calls, list) and all(

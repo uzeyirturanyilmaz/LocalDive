@@ -51,8 +51,9 @@ class FakeAgent:
         self.started = threading.Event()
         self.paused = False
 
-    def run(self, command, said_text=None):
+    def run(self, command, said_text=None, extra_context=""):
         self.runs.append(command)
+        self.contexts = getattr(self, "contexts", []) + [extra_context]
         self.stopped.clear()
         self.started.set()
         self.events.emit("plan", steps=["a", "b"], current=0)
@@ -461,13 +462,13 @@ def test_worker_recovers_from_base_exception(svc_plain, monkeypatch, caplog, aft
     svc, agent = svc_plain
     original = agent.run
 
-    def run(command, said_text):
+    def run(command, said_text, extra_context=""):
         if command == "ilk":
             agent.started.set()
             if after_stop:
                 assert agent.stopped.wait(2)
             raise SystemExit("iş parçacığı hatası")
-        original(command, said_text)
+        original(command, said_text, extra_context)
 
     monkeypatch.setattr(agent, "run", run)
     client = Client(svc)
@@ -701,5 +702,25 @@ def test_language_setting_switches_and_reports():
         assert svc.settings.languages == ("tr", "en") and svc.status_msg()["language"] == "tr"
         svc.handle_message({"type": "set_language", "mode": "ru"})
         assert svc.settings.languages == ("tr", "en")
+    finally:
+        svc.close()
+
+
+def test_session_memory_reaches_router_and_agent():
+    svc, agent = make()
+    try:
+        seen = []
+
+        def chat(messages, **kwargs):
+            seen.append(json.loads(messages[1]["content"]).get("recent"))
+            return task_route()
+        svc.llm.chat = chat
+        svc.submit("Spotify'da Ahmet Kaya ara")
+        assert wait(lambda: len(agent.runs) == 1 and not svc._busy)
+        svc.submit("Üçüncü şarkıyı çal")
+        assert wait(lambda: len(agent.runs) == 2)
+        assert seen[0] == [] and "Spotify'da Ahmet Kaya ara" in seen[1][0]
+        assert "Spotify'da Ahmet Kaya ara" in agent.contexts[1]
+        assert agent.runs[1] == "Üçüncü şarkıyı çal"  # memory is context, not part of the command
     finally:
         svc.close()

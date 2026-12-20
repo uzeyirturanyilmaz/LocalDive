@@ -132,3 +132,35 @@ def test_bare_media_request_keeps_media():
         intent="task", confidence=0.9, lang="en", creative=False, needs_vision=False, task_text="x",
         tool_calls=[{"name": "media", "args": {"action": "play_pause"}}])), {}))
     assert [c["name"] for c in route("Stop the music.", llm, {}).tool_calls] == ["media"]
+
+
+@pytest.mark.parametrize(("text", "calls", "expected"), [
+    ("Spotify'dan Ahmet Kaya aramasını yap.", [{"name": "web_search", "args": {"query": "Ahmet Kaya", "site": "spotify"}}], True),
+    ("Üçüncü şarkısını çal", [{"name": "media", "args": {"action": "next"}}], False),
+    ("Stop the music.", [{"name": "media", "args": {"action": "play_pause"}}], True),
+    ("Müziği durdur", [{"name": "media", "args": {"action": "play_pause"}}], True),
+    ("Sonraki şarkıya geç", [{"name": "media", "args": {"action": "next"}}], True),
+])
+def test_covers_suffixes_and_media(text, calls, expected):
+    assert covers(text, calls) is expected
+
+
+def test_single_stray_word_gets_clarify_not_a_long_answer():
+    llm = SimpleNamespace(chat=lambda *a, **k: (json.dumps(dict(
+        intent="chat", confidence=0.9, lang="en", creative=False, needs_vision=False, task_text="though",
+        tool_calls=[], reply="Yeah, I get it. You're probably thinking about something specific.")), {}))
+    decision = route("though.", llm, {})
+    assert decision.intent == "clarify" and decision.reply == "Sorry, I didn't catch that. Say it again?"
+
+
+@pytest.mark.parametrize(("text", "llm_intent", "creative", "expected"), [
+    ("ChatGPT'ye merhaba, benim adım LocalDive mesajını gönder.", "chat", False, "task"),
+    ("Bana kısa bir şiir yaz.", "task", True, "question"),
+    ("Not Defteri'ne kısa bir şiir yaz.", "task", True, "task"),
+    ("Merhaba, nasılsın?", "chat", False, "chat"),
+])
+def test_named_target_decides_task_or_reply(text, llm_intent, creative, expected):
+    llm = SimpleNamespace(chat=lambda *a, **k: (json.dumps(dict(
+        intent=llm_intent, confidence=0.9, lang="tr", creative=creative, needs_vision=True, task_text=text,
+        tool_calls=[], reply="Merhaba!")), {}))
+    assert route(text, llm, {}).intent == expected

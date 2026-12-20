@@ -8,6 +8,7 @@ import re
 import threading
 import time
 from collections import deque
+from pathlib import Path
 from typing import Callable
 
 import numpy as np
@@ -29,6 +30,36 @@ HALLUCINATIONS = (
 )
 
 # Whole-utterance outputs Whisper produces on silence (measured: "Thank you." on silence, hiss and hum).
+# Turkish mode: above this Whisper's Turkish probability, transcribe as Turkish directly.
+TR_SURE = 0.5
+# English must beat Turkish's mean log-probability by this much to win an ambiguous short utterance.
+TR_BONUS = 0.15
+UTTERANCE_DIR = ROOT / "logs" / "utterances"
+UTTERANCE_KEEP = 200
+
+
+def save_utterance(audio: np.ndarray, text: str, folder: Path | None = None, keep: int = UTTERANCE_KEEP) -> None:
+    """Keep the last `keep` finalized utterances (wav + transcript) on this PC only, so speech recognition
+    can be measured and tuned on real usage without the user repeating anything."""
+    import json
+    import wave
+    folder = folder or UTTERANCE_DIR
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = time.strftime("%Y%m%d_%H%M%S") + f"_{int(time.time() * 1000) % 1000:03d}"
+        pcm = (np.clip(np.asarray(audio, dtype=np.float32).flatten(), -1, 1) * 32767).astype("<i2")
+        with wave.open(str(folder / f"{stem}.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(SR)
+            w.writeframes(pcm.tobytes())
+        (folder / f"{stem}.json").write_text(json.dumps({"text": text}, ensure_ascii=False), encoding="utf-8")
+        wavs = sorted(folder.glob("*.wav"))
+        for old in wavs[:-keep]:
+            old.unlink(missing_ok=True)
+            old.with_suffix(".json").unlink(missing_ok=True)
+    except OSError:
+        pass
 HALLUCINATIONS_EXACT = {"thank you", "thanks", "thank you very much", "you", "bye", "bye bye", "tesekkurler"}
 
 
@@ -66,14 +97,32 @@ def wake_split(text: str) -> tuple[bool, str]:
         for n in range(1, min(4, len(words) - start) + 1):
             chunk = re.sub(r"[^a-zçğıöşü]", "", "".join(words[start:start + n]).casefold())
             chunk = chunk.removeprefix("hey").removeprefix("hay")
-            if not chunk:
+            if len(chunk) < 7:  # "local" alone is an ordinary word, not the wake phrase
                 continue
             r = max(difflib.SequenceMatcher(None, chunk, w).ratio() for w in WAKE)
-            if r >= 0.72 and (best is None or (round(r, 2), -n) > (round(best[0], 2), -best[3])):
+            if r >= 0.78 and (best is None or (round(r, 2), -n) > (round(best[0], 2), -best[3])):
                 best = (r, -n, start, n)
     if best:
         _, _, start, n = best
         return True, " ".join(words[start + n:]).lstrip(" ,.!")
+    # Said later in the sentence ("Üçüncü şarkısını çal. Hey LocalDive."): stricter match, and the
+    # command is the rest of the sentence without the wake phrase.
+    late = None
+    for start in range(3, len(words)):
+        for n in range(1, min(4, len(words) - start) + 1):
+            raw = "".join(words[start:start + n]).casefold()
+            chunk = re.sub(r"[^a-zçğıöşü]", "", raw).removeprefix("hey").removeprefix("hay")
+            if len(chunk) < 7:
+                continue
+            r = max(difflib.SequenceMatcher(None, chunk, w).ratio() for w in WAKE)
+            if r >= 0.8 and (late is None or (round(r, 2), -n) > (round(late[0], 2), -late[2])):
+                late = (r, start, n)
+    if late:
+        _, start, n = late
+        if start and re.sub(r"[^a-zçğıöşü]", "", words[start - 1].casefold()) in ("hey", "hay"):
+            start, n = start - 1, n + 1
+        rest = words[:start] + words[start + n:]
+        return True, " ".join(rest).strip(" ,.!")
     return False, text
 
 
@@ -289,12 +338,25 @@ class Speech:
             self._model = m
 
     def _run(self, audio: np.ndarray, language: str | None, beam: int, vad: bool):
+        text, lang, _ = self._run_scored(audio, language, beam, vad)
+        return text, lang
+
+    def _run_scored(self, audio: np.ndarray, language: str | None, beam: int, vad: bool):
+        """(text, language, mean log-probability of the kept segments; higher = the model is surer)."""
         segs, info = self._model.transcribe(audio, language=language, beam_size=beam, vad_filter=vad,
                                             condition_on_previous_text=False)
-        kept = [s.text.strip() for s in segs
+        kept = [s for s in segs
                 if not (getattr(s, "no_speech_prob", 0.0) > NO_SPEECH_MAX
                         and getattr(s, "avg_logprob", 0.0) < LOGPROB_MIN)]
-        return " ".join(kept).strip(), info.language
+        score = (sum(getattr(s, "avg_logprob", 0.0) for s in kept) / len(kept)) if kept else -10.0
+        return " ".join(s.text.strip() for s in kept).strip(), info.language, score
+
+    def _language_probs(self, audio: np.ndarray) -> dict[str, float]:
+        try:
+            _, _, probs = self._model.detect_language(audio)
+            return dict(probs)
+        except Exception:
+            return {}
 
     def _language(self, audio: np.ndarray) -> str:
         """The most likely language among the allowed ones (Turkish mode: tr/en; English mode: en only).
@@ -302,20 +364,33 @@ class Speech:
         allowed = tuple(self.settings.languages) or ("tr",)
         if len(allowed) == 1:
             return allowed[0]
-        try:
-            _, _, probs = self._model.detect_language(audio)
-        except Exception:
-            return allowed[0]
-        scores = dict(probs)
+        scores = self._language_probs(audio)
+        if allowed[0] == "tr" and scores.get("tr", 0.0) >= TR_SURE:
+            return "tr"
         return max(allowed, key=lambda lang: scores.get(lang, 0.0))
 
     def transcribe(self, audio: np.ndarray) -> tuple[str, str]:
         self.load()
         audio = np.asarray(audio, dtype=np.float32).flatten()
         with self._model_lock:
-            lang = self._language(audio)
-            text, _ = self._run(audio, lang, 5, True)
-        return text, lang
+            allowed = tuple(self.settings.languages) or ("tr",)
+            if allowed[0] != "tr" or len(allowed) == 1:
+                lang = self._language(audio)
+                text, _ = self._run(audio, lang, 5, True)
+                return text, lang
+            # Turkish mode. Long Turkish sentences are detected as tr with ~1.0, but short ones with an
+            # English name ("Spotify'ı aç", "dur") came out as English garbage ("Spotify Arch", "though").
+            # Unless Turkish is clear, decode both and keep the one the model is surer of, favouring tr.
+            probs = self._language_probs(audio)
+            p_tr, p_en = probs.get("tr", 0.0), probs.get("en", 0.0)
+            if not probs or (p_tr >= TR_SURE and p_tr >= 2 * p_en):
+                text, _ = self._run(audio, "tr", 5, True)
+                return text, "tr"
+            tr_text, _, tr_score = self._run_scored(audio, "tr", 5, True)
+            en_text, _, en_score = self._run_scored(audio, "en", 5, True)
+            if en_score > tr_score + TR_BONUS:
+                return en_text, "en"
+            return tr_text, "tr"
 
     def _quick(self, audio: np.ndarray) -> tuple[str, str]:
         with self._model_lock:
@@ -462,6 +537,7 @@ class Speech:
             if final:
                 if text:
                     self._emit(self.on_final, text, len(audio) / SR)
+                save_utterance(audio, text)
             else:
                 with pipeline.ready:
                     if pipeline.closed or pipeline.active is not active:

@@ -29,6 +29,8 @@ LISTEN_WINDOW_S = 8.0
 # Speech that starts this soon after a voice command ended is the rest of the same sentence
 # ("ChatGPT ara, web sitesine gir … ve merhaba mesajını gönder").
 CONTINUE_S = 2.5
+STOPPED_TEXT = "Kullanıcı durdurdu"
+SESSION_SIZE = 8
 CREATE_NO_WINDOW = 0x08000000
 BROWSERS = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "chromium"}
 BROWSER_SITES = {"youtube": "youtube.com", "gmail": "mail.google.com", "spotify": "spotify.com"}
@@ -146,6 +148,9 @@ class Service:
         self._wake_listen = False
         self._last_voice_cmd: tuple[str, float] | None = None
         self._prev_command = ""
+        # Short session memory: the latest commands and what came of them, for the router and the agent.
+        self._session: collections.deque[str] = collections.deque(maxlen=SESSION_SIZE)
+        self._outcome = ""
         self._last_latency = 0
         self._last_step_t: float | None = None
         self._running = False
@@ -436,6 +441,7 @@ class Service:
                 "foreground_app": getattr(foreground, "process", "") if foreground else "",
                 "previous_command": self._prev_command,
                 "default_browser": _default_browser(),
+                "recent": list(self._session),
             })
             if decision.intent == "task":
                 self._prev_command = cmd
@@ -447,6 +453,7 @@ class Service:
                 label = {"chat": "Sohbet", "question": "Soru", "clarify": "Açıklama",
                          "task": f"Görev: {cmd}", "stop": "Durdur"}[decision.intent]
                 self._send({"type": P.INTENT, "intent": decision.intent, "label": label})
+            self._outcome = ""
             if decision.intent == "stop":
                 self.stop()
             elif decision.intent == "task":
@@ -454,8 +461,26 @@ class Service:
             else:
                 self._reply(decision, cmd, metrics)
         finally:
+            self._remember(cmd)
             self._metrics = None
             self._record_metrics(metrics)
+
+    def _remember(self, cmd: str) -> None:
+        outcome = "durduruldu" if self._cancelled.is_set() else (self._outcome or "bitti")
+        front = ""
+        world = getattr(self.agent, "world", None)
+        try:
+            window = next((w for w in world.snapshot().windows if w.focused), None) if world else None
+            front = f"; öndeki pencere: {window.title[:60]}" if window else ""
+        except Exception:
+            pass
+        self._session.append(f"{time.strftime('%H:%M')} \"{cmd[:120]}\" → {outcome[:140]}{front}")
+
+    def _session_note(self) -> str:
+        if not self._session:
+            return ""
+        return ("\nRecent commands in this session (oldest first; use them to understand references like "
+                "'the third one', 'that', 'the same'):\n- " + "\n- ".join(self._session))
 
     def _reply(self, decision: Route, cmd: str, metrics: dict) -> None:
         reply = decision.reply
@@ -469,6 +494,7 @@ class Service:
                 return
             self._history.extend(({"role": "user", "content": cmd}, {"role": "assistant", "content": reply}))
             self._send({"type": P.REPLY, "text": reply, "lang": lang})
+            self._outcome = "cevap: " + reply[:100]
             # A short follow-up may come without the wake word. It is a new request, not the rest
             # of the answered one.
             self._listen_until = time.monotonic() + LISTEN_WINDOW_S
@@ -506,8 +532,14 @@ class Service:
             complete = covers(said_text, calls) or (decision.creative and any(
                 call["name"] == "type_text" for call in calls))
             try:
-                if run_tools(calls, said_text).ok:
+                result = run_tools(calls, said_text)
+                if not result.ok and getattr(result, "reason", "") in ("Onay verilmedi.", STOPPED_TEXT):
+                    self._outcome = "onay verilmedi" if result.reason == "Onay verilmedi." else "durduruldu"
+                    return
+                if result.ok:
                     if complete:
+                        self._outcome = "yapıldı: " + "; ".join(
+                            tool_label(call["name"], call.get("args") or {}) for call in calls)
                         return
                     # Tell the agent what is already done so it does not do it again.
                     task += "\nAlready done before you started: " + "; ".join(
@@ -516,9 +548,12 @@ class Service:
                 log.exception("Araç çalıştırılamadı")
         if not self._cancelled.is_set():
             if self.store is None:
-                self.agent.run(task, said_text)
+                note = self._session_note()
+                result = self.agent.run(task, said_text, extra_context=note) if note else self.agent.run(task, said_text)
             else:
-                self._run_with_learning(task, said_text)
+                result = self._run_with_learning(task, said_text)
+            if result is not None and hasattr(result, "ok"):
+                self._outcome = ("tamamlandı" if result.ok else "olmadı") + f" ({result.reason})"
 
     def _watch_worker(self) -> None:
         with self._lock:
@@ -549,11 +584,12 @@ class Service:
                             for action in recipe.actions
                         )
                         items.append(f"Tarif [{goal}]: {actions}")
-            return ("Öğrenilmiş dersler (mevcut ekrana ve isteğe uygunsa kullan):\n- "
-                    + "\n- ".join(items)) if items else ""
+            lessons_text = ("Öğrenilmiş dersler (mevcut ekrana ve isteğe uygunsa kullan):\n- "
+                            + "\n- ".join(items)) if items else ""
+            return (lessons_text + self._session_note()).strip()
 
         if self._cancelled.is_set():
-            return
+            return None
         result = self.agent.run(cmd, said_text, extra_context=context)
 
         def record():
@@ -565,6 +601,7 @@ class Service:
         run_id = self._store_call(record)
         threading.Thread(target=self._reflect_run, args=(result, run_id, app, site),
                          daemon=True, name="reflect-run").start()
+        return result
 
     def _reflect_run(self, result, run_id: int, app: str, site: str | None) -> None:
         try:

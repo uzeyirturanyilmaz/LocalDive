@@ -235,6 +235,7 @@ def test_loop_confirm_yes_and_timeout():
     t0 = time.time()
     res = agent.run("x", "x")
     assert not calls and res.steps[0].status == "declined" and time.time() - t0 < 2
+    assert res.reason == "Onay verilmedi; durdum." and len(res.steps) == 1  # not asked again
     assert [p["kind"] for t, p in sink.events if t == "confirm"] == ["action"]
 
 
