@@ -1,0 +1,8 @@
+[
+  {"id": "yt_lofi", "command": "YouTube'da lofi müzik ara ve en üstteki videoyu aç"},
+  {"id": "yt_tlou", "command": "YouTube'da the last of us gameplay ara ve en üstteki videoyu aç"},
+  {"id": "gmail_draft", "command": "Gmail'de test@gmail.com adresine gövdesi merhaba olan bir taslak oluştur. Taslağı açık bırak"},
+  {"id": "spotify_search", "command": "Spotify uygulamasında Billie Eilish ara ve bir şarkısını çal"},
+  {"id": "notepad_text", "command": "Not Defteri'ne \"Bugün hava çok güzel.\" yaz", "text": "Bugün hava çok güzel."},
+  {"id": "incognito_site", "command": "Chrome'da gizli pencere aç ve youtube.com adresine git"}
+]
