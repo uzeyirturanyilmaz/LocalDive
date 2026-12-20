@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8">
+<title>LocalDive tepsi</title>
+<style>
+*{box-sizing:border-box}
+html,body{background:transparent}
+body{margin:0;overflow:hidden;color:#f6f9ff;font:14px "Segoe UI Variable Text","Segoe UI",sans-serif;user-select:none}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;border-radius:8px}
+button:focus-visible{outline:2px solid #64eaff;outline-offset:2px}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.row{display:flex;align-items:center;gap:10px}
+.fill{flex:1;min-width:0}
+[hidden]{display:none!important}
+#fly{position:absolute;right:12px;bottom:12px;width:min(394px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto;scrollbar-width:thin;color-scheme:dark;padding:18px;border-radius:21px;transform-origin:70% bottom;opacity:0;transform:translateY(18px) scale(.95);transition:opacity .25s,transform .38s cubic-bezier(.32,.72,0,1);background:linear-gradient(110deg,#202732f7,#10151df7);box-shadow:0 12px 38px #07142140,0 2px 7px #06152544,inset 0 0 0 1px #ffffff26;--tone:#cedbea}
+#fly.open{opacity:1;transform:none}
+#fly header{gap:12px;margin:0 1px 16px;font-size:16px}
+.badge{display:grid;place-items:center;background:#182430;color:var(--tone);width:43px;height:43px;border-radius:14px;box-shadow:inset 0 0 0 1px #ffffff15;flex:none}
+.badge svg{width:26px;height:26px;stroke-width:2.2}
+.acting{animation:spin 3s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+#current{color:var(--tone);font-size:14px;font-weight:600;margin-top:2px}
+#step{font-size:13px;color:#d6deea;max-width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}
+.actions button{height:43px;flex:1;justify-content:center;background:#ffffff12;font-size:15px;font-weight:600;border-radius:11px}
+#stop{background:#feaaa5;color:#381518}
+#stop:before{content:"";width:10px;height:10px;border-radius:2px;background:currentColor}
+#stop:enabled:hover{background:#ffc4bc}
+button:disabled{opacity:.45;cursor:default}
+button:enabled:hover{background-color:#ffffff1a}
+#stop:enabled:hover{background-color:#ffc4bc}
+button:active{transform:scale(.97)}
+button{transition:transform .25s cubic-bezier(.32,.72,0,1),opacity .25s}
+#meta{background:#080e163d;border:1px solid #ffffff12;border-radius:12px;padding:12px 8px;gap:0;margin:13px 0 9px}
+#meta span{flex:1;flex-direction:column;white-space:nowrap;font-size:12px;display:flex;align-items:center;gap:10px}
+#meta span+span{border-left:1px solid #ffffff20}
+#meta svg{color:#83e6d2;width:18px;height:18px}
+.label{font-size:12px;color:#aebccc;padding:6px 10px 2px}
+.entry{width:100%;height:39px;padding:0 10px;gap:12px;text-align:left;display:flex;align-items:center}
+.entry svg{color:#c4cedd}
+.entry svg:last-child{margin-left:auto;width:15px}
+.model[aria-pressed=true]{background:#ffffff14}
+.model svg:last-child{visibility:hidden}
+.model[aria-pressed=true] svg:last-child{visibility:visible;color:#67ead1}
+.model small{color:#aebccc;font-size:12px;margin-left:6px}
+#panel,#micPanel{background:#ffffff09;border-radius:10px;padding:10px;margin:5px 0;color:#d3ddea;font-size:13px;line-height:20px}
+#panel div{padding:2px 4px}
+#panel .muted{color:#9fb0c3}
+#panel em{font-style:normal;color:#67ead1;font-size:12px;margin-left:6px}
+#startup i{margin-left:auto;width:38px;border-radius:15px;padding:4px;background:#ffffff25}
+#startup i:before{content:"";display:block;width:12px;height:12px;border-radius:50%;background:white;transition:transform .3s cubic-bezier(.32,.72,0,1)}
+#startup[aria-checked=true] i{background:#67ead1}
+#startup[aria-checked=true] i:before{transform:translateX(18px);background:#11272a}
+footer{border-top:1px solid #ffffff1c;margin-top:8px;padding-top:4px}
+.hint{justify-content:space-between;color:#c1cbd5;font-size:12px;padding:4px 8px;gap:4px}
+.hint svg{width:15px;height:15px}
+kbd{font:12px "Segoe UI";border:1px solid #ffffff50;border-radius:4px;padding:1px 4px}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<aside id="fly" aria-label="LocalDive sistem tepsisi">
+<header class="row"><span id="largeIcon" class="badge"></span><div class="fill"><b>LocalDive</b><div id="current">Boşta</div></div><span id="step"></span></header>
+<div class="actions row"><button id="stop" class="row">Durdur</button><button id="pause" class="row"></button></div>
+<div class="row" id="meta"></div>
+<div class="label">Model</div>
+<button class="entry model" data-model="qwen3-vl-8b" aria-pressed="false"><span>Kaliteli<small>Qwen3-VL 8B</small></span></button>
+<button class="entry model" data-model="gui-owl-1.5-4b" aria-pressed="false"><span>Hızlı<small>GUI-Owl 4B</small></span></button>
+<button class="entry" id="lessons" aria-expanded="false">Öğrendiklerim</button>
+<div id="panel" hidden></div>
+<button class="entry" id="mic" aria-expanded="false">Mikrofon</button>
+<div id="micPanel" hidden>Varsayılan mikrofon<br><span style="color:#9fb0c3">Mikrofon seçimi yakında.</span></div>
+<button class="entry" id="startup" role="switch" aria-checked="false">Başlangıçta çalıştır<i></i></button>
+<footer><button class="entry" id="exit">Çıkış</button>
+<div class="hint row"><span><kbd>Esc</kbd> <kbd>Esc</kbd>: durdur</span><span class="row" id="mouse">Fareyi oynatınca kontrol sende</span></div></footer>
+</aside>
+<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+<script src="../overlay/bridge.js"></script>
+<script>
+const $=id=>document.getElementById(id)
+const paths={
+idle:'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z M5 11v1a7 7 0 0 0 14 0v-1M12 19v3',
+wave:'M3 10v4M8 5v14M13 2v20M18 7v10M22 10v4',
+reload:'M20 9a9 9 0 1 0 0 7M20 3v6h-6',
+clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
+pause:'M8 5v14M16 5v14',play:'M6 4l13 8-13 8z',
+chip:'M5 5h14v14H5zM8 2v3m4 0V2m4 0v3M8 19v3m4 0v-3m4 0v3M2 8h3m0 4H2m0 4h3M19 8h3m0 4h-3m0 4h3',
+bolt:'M10 2h9l-6 8h7L6 23l4-10H4z',pc:'M2 4h20v14H2zM9 18v3m6-3v3M6 21h12',
+right:'M9 5l7 7-7 7',down:'M5 9l7 7 7-7',
+exit:'M12 2v10M6 5a9 9 0 1 0 12 0',
+book:'M4 4h12a4 4 0 0 1 4 4v12H8a4 4 0 0 1-4-4zM8 8h8M8 12h8',
+mic:'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z M5 11v1a7 7 0 0 0 14 0v-1M12 19v3',
+mouse:'M5 8a7 7 0 0 1 14 0v8a7 7 0 0 1-14 0zM12 2v6',
+check:'M5 12l5 5 9-10'
+}
+const svg=s=>'<svg aria-hidden="true" viewBox="0 0 24 24">'+s+'</svg>'
+const icon=name=>svg('<path d="'+paths[name]+'"/>')
+const keys=['bosta','dinliyor','dusunuyor','uyguluyor','onay','duraklatildi','gizli']
+const names=['Boşta','Dinliyor','Düşünüyor','Uyguluyor','Onay bekliyor','Duraklatıldı','Boşta']
+const tones=['#cedbea','#63f5d3','#aabaff','#64f1d2','#ffce83','#c7d3e5','#cedbea']
+const T={state:0,plan:[],cur:0,label:'',model:'',latency:null,used:null,total:null,connected:true}
+const fly=$('fly')
+
+$('mouse').insertAdjacentHTML('afterbegin',icon('mouse'))
+$('exit').insertAdjacentHTML('afterbegin',icon('exit'))
+$('startup').insertAdjacentHTML('afterbegin',icon('play'))
+$('lessons').insertAdjacentHTML('afterbegin',icon('book'));$('lessons').insertAdjacentHTML('beforeend',icon('right'))
+$('mic').insertAdjacentHTML('afterbegin',icon('mic'));$('mic').insertAdjacentHTML('beforeend',icon('right'))
+document.querySelectorAll('.model').forEach(b=>{b.insertAdjacentHTML('afterbegin',icon('chip'));b.insertAdjacentHTML('beforeend',icon('check'))})
+
+const fmt=(n,d)=>n.toFixed(d).replace('.',',')
+function renderMeta(){
+ const model=T.model||'—'
+ const lat=T.latency==null?'—':fmt(T.latency/1000,1)+' sn / işlem'
+ const gpu=T.used==null?'GPU —':'GPU '+fmt(T.used/1024,1)+' / '+Math.round(T.total/1024)+' GB'
+ $('meta').innerHTML=[['chip',model],['bolt',lat],['pc',gpu]].map(([i,v])=>'<span>'+icon(i)+'<span style="border:0;font-size:12px"></span></span>').join('')
+ $('meta').querySelectorAll('span>span').forEach((el,i)=>el.textContent=[model,lat,gpu][i])
+ document.querySelectorAll('.model').forEach(b=>{
+  const key=b.dataset.model.split('-')[0]
+  b.setAttribute('aria-pressed',!!T.model&&T.model.toLowerCase().includes(key))
+ })
+}
+function refresh(){
+ const s=T.state
+ const badge=s===3?svg('<g><circle cx="12" cy="12" r="9" stroke-dasharray="38 19"/><circle cx="12" cy="12" r="3" fill="currentColor"/></g>'):icon(['idle','wave','reload','','clock','pause','idle'][s])
+ $('largeIcon').innerHTML=badge
+ $('largeIcon').querySelector('svg').classList.toggle('acting',s===3)
+ fly.style.setProperty('--tone',tones[s])
+ $('current').textContent=T.connected?names[s]:'Servis yok'
+ const active=s>=2&&s!==6&&T.connected
+ const n=T.plan.length
+ $('step').textContent=s>=3&&s<=5&&T.label?((n?(T.cur+1)+' / '+n+' · ':'')+T.label):''
+ $('step').title=$('step').textContent
+ $('pause').innerHTML=s===5?icon('play')+'Devam et':icon('pause')+'Duraklat'
+ $('pause').disabled=!(active||s===5)
+ $('stop').disabled=!active&&s!==5
+}
+LD.handler=m=>{
+ switch(m.type){
+ case 'state':{const n=keys.indexOf(m.state);if(n>=0){T.state=n;if(n<2){T.label='';T.plan=[]};refresh()};break}
+ case 'plan':T.plan=m.steps||[];T.cur=m.current||0;T.label=T.plan[T.cur]||'';refresh();break
+ case 'step':T.label=m.label||'';if(typeof m.index==='number')T.cur=m.index;refresh();break
+ case 'status':T.model=m.model||T.model;T.latency=m.latency_ms;T.used=m.gpu_used_mb;T.total=m.gpu_total_mb;renderMeta();break
+ case 'lessons':showLessons(m.items||m.lessons||[]);break
+ case 'ui_conn':T.connected=!!m.connected;refresh();break
+ case 'ui_startup':$('startup').setAttribute('aria-checked',!!m.enabled);break
+ }
+}
+$('stop').onclick=()=>LD.send({type:'stop'})
+$('pause').onclick=()=>LD.send({type:T.state===5?'resume':'pause'})
+document.querySelectorAll('.model').forEach(b=>b.onclick=()=>{
+ LD.send({type:'set_model',name:b.dataset.model})
+ T.model=b.dataset.model
+ renderMeta()
+})
+let lessonTimer
+function showLessons(items){
+ clearTimeout(lessonTimer)
+ const p=$('panel');p.innerHTML=''
+ if(!items.length){
+  const d=document.createElement('div');d.className='muted'
+  d.textContent=T.connected?'Henüz kayıtlı bir ders yok.':'Servis çalışmıyor; dersler gösterilemiyor.'
+  p.append(d);return
+ }
+ for(const it of items){
+  const d=document.createElement('div')
+  d.textContent=typeof it==='string'?it:(it.text||'')
+  if(it&&it.status){const e=document.createElement('em');e.textContent=it.status;d.append(e)}
+  p.append(d)
+ }
+}
+$('lessons').onclick=()=>{
+ const open=$('lessons').getAttribute('aria-expanded')!=='true'
+ $('lessons').setAttribute('aria-expanded',open)
+ $('panel').hidden=!open
+ if(open){
+  $('panel').innerHTML='<div class="muted">Yükleniyor…</div>'
+  LD.send({type:'lessons'})
+  lessonTimer=setTimeout(()=>showLessons([]),1500)
+ }
+}
+$('mic').onclick=()=>{
+ const open=$('mic').getAttribute('aria-expanded')!=='true'
+ $('mic').setAttribute('aria-expanded',open)
+ $('micPanel').hidden=!open
+}
+$('startup').onclick=()=>{
+ const on=$('startup').getAttribute('aria-checked')!=='true'
+ $('startup').setAttribute('aria-checked',on)
+ LD.send({type:'ui_startup_set',enabled:on})
+}
+$('exit').onclick=()=>LD.send({type:'ui_exit'})
+// called by the native side each time the flyout is shown
+LD.open=()=>{
+ fly.classList.remove('open');void fly.offsetWidth;fly.classList.add('open')
+ $('panel').hidden=$('micPanel').hidden=true
+ $('lessons').setAttribute('aria-expanded',false);$('mic').setAttribute('aria-expanded',false)
+ LD.send({type:'ui_startup_get'})
+}
+LD.close=()=>fly.classList.remove('open')
+renderMeta();refresh()
+</script>
+</html>

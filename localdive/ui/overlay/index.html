@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LocalDive</title>
+<style>
+*{box-sizing:border-box}
+html,body{background:transparent}
+body{margin:0;overflow:hidden;color:#202631;font:14px "Segoe UI Variable Text","Segoe UI",sans-serif;user-select:none}
+button,input{font:inherit;color:inherit;border:0;background:none}
+button{cursor:pointer;border-radius:8px}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid #64eaff;outline-offset:2px}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.row{display:flex;align-items:center;gap:10px}
+.fill{flex:1;min-width:0}
+[hidden]{display:none!important}
+#island{--accent:#64f1d2;position:absolute;top:10px;left:50%;transform:translateX(-50%);width:min(516px,96vw);z-index:2;border-radius:25px;font-size:15px;color:#f2f6fa}
+#skin{position:absolute;inset:0;z-index:-1;border-radius:inherit;transform-origin:top left;background:linear-gradient(110deg,#202732f7,#10151df7);backdrop-filter:blur(25px);box-shadow:0 12px 38px #07142140,0 2px 7px #06152544,inset 0 0 0 1px #ffffff26}
+#head{height:54px;padding:0 10px 0 18px;gap:11px;white-space:nowrap;touch-action:none;cursor:default}
+#status{font-weight:600;font-size:16px;text-align:left;padding:0;height:100%;color:var(--accent);overflow:hidden;text-overflow:ellipsis}
+#brand{font-weight:650;letter-spacing:-.4px;border-right:1px solid #ffffff33;padding-right:13px;color:#f2f6fa}
+#level{color:var(--accent);height:24px;gap:3px}
+#level i{width:3px;height:var(--h);border-radius:3px;background:currentColor}
+#level.live i{animation:speak .58s ease-in-out infinite alternate;animation-delay:var(--d)}
+@keyframes speak{from{transform:scaleY(.22)}to{transform:scaleY(1.15)}}
+#level svg{width:23px;height:23px}
+.spinner{animation:spin 1.3s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+#fold{padding:5px;color:#b9c5d2;display:flex}
+#fold:hover,#command button:hover{background:#ffffff19}
+#island.mini{width:min(var(--small),96vw);border-radius:19px}
+.mini #head{height:42px;padding:0 17px}
+.mini #brand,.mini #fold,.mini #body{display:none}
+.mini #status{color:white;font-size:15px}
+#body{padding:0 18px 17px;transform-origin:top}
+#quote{align-items:flex-start;font-weight:500;font-size:17px;line-height:24px;margin:2px 0 13px}
+#quote svg{color:var(--accent);margin-top:4px}
+#quote span{overflow-wrap:anywhere}
+#plan,#ask{background:#ffffff09;border:1px solid #ffffff15;border-radius:11px;padding:11px 13px;margin-bottom:12px}
+summary{cursor:pointer;list-style:none;font-size:16px;font-weight:600}
+details[open] summary svg{transform:rotate(180deg)}
+#count,#ask strong{color:var(--accent)}
+#progress{display:flex;gap:5px;margin-top:10px}
+#progress i{height:4px;flex:1;background:#ffffff24;border-radius:4px}
+#progress .done{background:var(--accent)}
+#progress .current{background:linear-gradient(90deg,var(--accent) 56%,#ffffff24 56%)}
+ol{margin:9px 0 0;padding-left:22px;color:#becbd6;line-height:25px;max-height:200px;overflow:auto;scrollbar-width:thin}
+li[aria-current]{color:var(--accent)}
+#command{height:44px;background:#0b10186b;border:1px solid #ffffff38;border-radius:11px;padding:0 6px 0 14px}
+#command:focus-within{border-color:var(--accent)}
+#command input{outline:none;user-select:text;font-size:15px}
+input::placeholder{color:#b2bdc9}
+#command button{display:grid;place-items:center;width:34px;height:34px;color:var(--accent)}
+#ask button,#resume{padding:8px 16px;background:#ffffff14;font-weight:600}
+#ask #yes,#resume{background:var(--accent);color:#101923}
+#ask button:disabled{opacity:.45;cursor:default}
+#resume{font-size:14px;padding:6px 11px}
+#ask .row{margin-top:10px}
+#askText{margin-top:8px;background:#0b10186b;border:1px solid #ffffff1c;border-radius:8px;padding:8px 10px;font-size:14px;line-height:20px;color:#e6edf5;max-height:96px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;scrollbar-width:thin}
+#island[data-state="1"] #status{white-space:normal;line-height:20px;height:auto;overflow-wrap:anywhere}
+#island[data-state="1"] #head{height:auto;min-height:54px;padding-block:10px}
+#island.mini[data-state="1"] #head{min-height:42px}
+#head,#body{position:relative}
+#time{color:#becbd6}
+button{transition:transform .25s cubic-bezier(.32,.72,0,1),opacity .25s}
+button:active{transform:scale(.97)}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<main id="island" aria-label="LocalDive">
+<div id="skin"></div>
+<div id="head" class="row">
+<div id="level" class="row" aria-hidden="true"></div><span id="brand">LocalDive</span>
+<button id="status" class="fill" aria-live="polite" aria-controls="body"></button>
+<button id="resume">Devam et</button><button id="fold" title="Küçült"></button>
+</div>
+<div id="body">
+<div id="quote" class="row"></div>
+<details id="plan"><summary class="row"><span id="count"></span><span class="fill" id="action"></span><span id="chev"></span></summary><div id="progress"></div><ol id="steps"></ol></details>
+<div id="ask" hidden><strong id="askLabel"></strong><div id="askText" hidden></div>
+<div class="row"><span class="fill" id="time"></span><button id="no">İptal</button><button id="yes">Onayla</button></div></div>
+<form id="command" class="row"><input class="fill" id="input" placeholder="Komut yaz…" aria-label="Komut yaz" autocomplete="off"><button id="submit" type="submit" title="Komutu gönder"></button></form>
+</div></main>
+<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+<script src="bridge.js"></script>
+<script>
+const $=id=>document.getElementById(id)
+const paths={
+mic:'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z M5 11v1a7 7 0 0 0 14 0v-1M12 19v3',
+send:'M2 3l20 9-20 9 4-9zM6 12h15',
+up:'M5 15l7-7 7 7',down:'M5 9l7 7 7-7',
+reload:'M20 9a9 9 0 1 0 0 7M20 3v6h-6',
+pause:'M8 5v14M16 5v14',clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
+doc:'M5 2h9l5 5v15H5zM14 2v6h5',
+alert:'M12 3l10 18H2zM12 10v5M12 18h.01'
+}
+const svg=s=>'<svg aria-hidden="true" viewBox="0 0 24 24">'+s+'</svg>'
+const icon=name=>svg('<path d="'+paths[name]+'"/>')
+const keys=['bosta','dinliyor','dusunuyor','uyguluyor','onay','duraklatildi','gizli']
+const names=['Boşta','Dinliyor','Düşünüyor','Uyguluyor','Onay bekliyor','Duraklatıldı','Gizli']
+const CFG={idle:10000,mini:4000}
+const S={state:undefined,prior:3,command:'',transcript:'',plan:[],current:0,action:'',confirm:null,connected:true,note:'',noteT:0,hidden:false}
+const bar=$('island'),input=$('input'),head=$('head')
+let collapsed=false,timer,interval,asleep=false
+const reduced=matchMedia('(prefers-reduced-motion: reduce)')
+$('fold').innerHTML=icon('up');$('chev').innerHTML=icon('down');$('submit').innerHTML=icon('send')
+
+function motion(el,frames,duration=350){
+ if(!reduced.matches)el.animate(frames,{duration,easing:'cubic-bezier(.32,.72,0,1)'})
+}
+function reveal(el){motion(el,[{opacity:0,transform:'translateY(-5px)'},{opacity:1,transform:'none'}],320)}
+// Keep outgoing controls isolated from live IDs and keyboard focus.
+function fadePrevious(){
+ if(reduced.matches||asleep||S.state===undefined)return
+ const rect=bar.getBoundingClientRect()
+ const layer=document.createElement('div')
+ layer.inert=true
+ layer.style.cssText='position:fixed;pointer-events:none;z-index:3;left:'+rect.left+'px;top:'+rect.top+'px;width:'+rect.width+'px'
+ const copy=bar.cloneNode(true)
+ copy.querySelector('#skin').remove()
+ copy.style.cssText+=';position:static;transform:none;translate:none;width:100%'
+ layer.attachShadow({mode:'closed'}).append(document.querySelector('style').cloneNode(true),copy)
+ document.body.append(layer)
+ layer.animate([{opacity:1},{opacity:0,transform:'translateY(-4px)'}],{duration:165,fill:'forwards'}).onfinish=()=>layer.remove()
+}
+function morph(before){
+ const after=bar.getBoundingClientRect()
+ if(asleep||!before.width||!after.width)return
+ const x=before.left-after.left
+ if(x||before.width!==after.width||before.height!==after.height){
+  motion($('skin'),[{transform:'translateX('+x+'px) scale('+before.width/after.width+','+before.height/after.height+')'},{transform:'none'}],410)
+  reveal(head)
+  if(!collapsed)reveal($('body'))
+ }
+}
+function sleep(value){
+ if(value===asleep)return
+ asleep=value
+ bar.inert=value
+ const end=value?'calc(-100% - 56px)':'0px'
+ motion(bar,[{translate:getComputedStyle(bar).translate},{translate:'0px '+end}],420)
+ bar.style.translate='0px '+end
+}
+function schedule(){
+ clearTimeout(timer)
+ if((S.state===0||S.hidden)&&!input.value&&document.activeElement!==input&&!asleep)
+  timer=setTimeout(()=>sleep(true),S.hidden?0:CFG.idle)
+ if(!collapsed&&[1,3].includes(S.state)&&document.activeElement!==input)
+  timer=setTimeout(()=>size(true),CFG.mini)
+}
+function stepLine(){
+ const n=S.plan.length
+ return (n?(S.current+1)+'/'+n+' · ':'')+(S.action||'')
+}
+function updateStatus(){
+ const live=S.state===1&&S.transcript
+ bar.style.setProperty('--small',[148,live?516:176,190,236,516,294,148][S.state]+'px')
+ $('status').textContent=live?S.transcript:(collapsed&&S.state===3&&S.action?stepLine():names[S.state])
+}
+function size(small,before){
+ const mini=S.state!==4&&small
+ if(!before&&mini!==collapsed)fadePrevious()
+ before??=$('skin').getBoundingClientRect()
+ sleep(S.hidden)
+ collapsed=mini
+ bar.classList.toggle('mini',collapsed)
+ updateStatus()
+ $('status').setAttribute('aria-expanded',!collapsed)
+ $('fold').hidden=S.state===4
+ morph(before)
+ schedule()
+}
+function quoteText(){
+ if(S.note)return S.note
+ if(S.state===0)return S.connected?'Bir komut söyleyin veya yazın.':'Servis çalışmıyor, yeniden bağlanılıyor…'
+ return S.command||'…'
+}
+// DOM refresh for the current data; callers handle motion.
+function refresh(){
+ const n=S.state
+ $('quote').innerHTML=icon(S.note&&S.noteErr?'alert':n===0?'mic':S.command?'doc':'mic')+'<span></span>'
+ $('quote').lastChild.textContent=quoteText()
+ $('quote').hidden=n===1
+ const total=S.plan.length,cur=Math.min(S.current,Math.max(total-1,0))
+ $('plan').hidden=!total||n<2||n===6
+ $('count').textContent=total?(cur+1)+' / '+total:''
+ $('action').textContent=S.action||S.plan[cur]||''
+ $('steps').innerHTML=''
+ S.plan.forEach((s,i)=>{const li=document.createElement('li');if(i===cur)li.setAttribute('aria-current','step');li.textContent=s;$('steps').append(li)})
+ $('progress').innerHTML=S.plan.map((s,i)=>'<i class="'+(i<cur?'done':i===cur?'current':'')+'"></i>').join('')
+ const c=S.confirm
+ $('ask').hidden=!c
+ if(c){
+  const text=c.kind==='text'
+  $('askLabel').textContent=c.label||(text?'Bu metni yazayım mı?':'Bu işlemi yapayım mı?')
+  $('askText').hidden=!(text&&c.text)
+  $('askText').textContent=c.text||''
+  $('yes').textContent=text?'Yaz':'Onayla'
+ }
+ updateStatus()
+}
+function update(){
+ const before=$('skin').getBoundingClientRect()
+ refresh()
+ morph(before)
+}
+function setNote(text,err){
+ clearTimeout(S.noteT)
+ S.note=text;S.noteErr=!!err
+ if(text)S.noteT=setTimeout(()=>{S.note='';update()},6000)
+ if(S.state!==undefined){if(text&&!S.hidden)sleep(false);update()}
+}
+function startCountdown(sec){
+ clearInterval(interval)
+ let t=Math.max(0,Math.round(sec||8))
+ $('yes').disabled=$('no').disabled=false
+ $('time').textContent=t+' sn kaldı'
+ interval=setInterval(()=>{
+  t--
+  $('time').textContent=t>0?t+' sn kaldı':'Süre doldu'
+  if(t<=0){clearInterval(interval);$('yes').disabled=true}
+ },1000)
+}
+function render(n){
+ if(n===S.state){update();return}
+ fadePrevious()
+ const before=$('skin').getBoundingClientRect()
+ if(n===5&&[1,2,3,4].includes(S.state))S.prior=S.state
+ else if(n!==5)S.prior=3
+ S.state=n
+ S.hidden=n===6
+ if(n===1)S.transcript=''
+ if(n!==4){clearInterval(interval);S.confirm=null}
+ bar.dataset.state=n
+ bar.style.setProperty('--accent',n===4?'#ffce83':n===5?'#c7d3e5':'#64f1d2')
+ $('resume').hidden=n!==5
+ $('level').classList.toggle('live',n===1)
+ $('level').innerHTML=n===3?svg('<circle cx="12" cy="12" r="9" stroke="#ffffff38" stroke-width="3"/><circle cx="12" cy="12" r="9" stroke-width="3" stroke-dasharray="32 60" transform="rotate(-90 12 12)"/><circle cx="12" cy="12" r="2" fill="currentColor"/>'):n===5?icon('pause'):n===4?icon('clock'):n===2?'<span class="spinner" style="display:flex">'+icon('reload')+'</span>':[8,17,23,13,19,8].map((h,i)=>'<i style="--h:'+h+'px;--d:-'+(i*.37)+'s"></i>').join('')
+ $('plan').open=false
+ refresh()
+ size(n===5,before)
+ reveal($('status'))
+ if(!collapsed)reveal($('body'))
+}
+function answer(ok){
+ const c=S.confirm
+ if(!c)return
+ clearInterval(interval)
+ S.confirm=null
+ LD.send({type:'confirm_answer',id:c.id,ok})
+ update()
+}
+$('yes').onclick=()=>answer(true)
+$('no').onclick=()=>answer(false)
+$('resume').onclick=()=>LD.send({type:'resume'})
+$('fold').onclick=()=>size(true)
+$('command').onsubmit=e=>{
+ e.preventDefault()
+ const text=input.value.trim()
+ if(!text){input.focus();return}
+ if(!S.connected){setNote('Servise bağlanılamadı, komut gönderilmedi.',true);return}
+ input.value='';input.blur()
+ S.command=text
+ LD.send({type:'command',text})
+}
+bar.onpointerenter=()=>{if(collapsed&&!asleep)size(false)}
+bar.onpointermove=schedule
+bar.onpointerleave=schedule
+bar.onpointerdown=schedule
+$('plan').querySelector('summary').onclick=e=>{
+ e.preventDefault()
+ const before=$('skin').getBoundingClientRect()
+ $('plan').open=!$('plan').open
+ morph(before)
+ schedule()
+}
+input.onfocus=()=>clearTimeout(timer)
+input.oninput=schedule
+input.onblur=schedule
+bar.onkeydown=schedule
+head.onclick=e=>{if(!e.target.closest('#fold,#resume'))size(false)}
+
+// ---- service -> UI messages (protocol of localdive/protocol.py) ----
+LD.handler=m=>{
+ switch(m.type){
+ case 'state':{
+  const n=keys.indexOf(m.state)
+  if(n>=0)render(n)
+  break}
+ case 'transcript':{
+  const rect=$('skin').getBoundingClientRect()
+  S.transcript=m.text||''
+  if(m.final&&m.text){S.command=m.text;S.note=''}
+  updateStatus()
+  if(S.state===1)morph(rect)
+  else if(m.final)update()
+  break}
+ case 'plan':
+  S.plan=(m.steps||[]).slice()
+  S.current=m.current||0
+  S.action=S.plan[S.current]||''
+  update();break
+ case 'step':
+  S.action=m.label||S.plan[m.index]||''
+  if(typeof m.index==='number'&&S.plan.length&&m.index<S.plan.length)S.current=m.index
+  update();break
+ case 'confirm':
+  S.confirm={id:m.id,kind:m.kind||'action',label:m.label||'',text:m.text||null}
+  if(S.state!==4)render(4);else update()
+  startCountdown(m.timeout_s)
+  break
+ case 'queued':setNote('Sıraya alındı: '+(m.text||''));break
+ case 'error':setNote(m.message||'Hata',true);break
+ case 'ui_conn':
+  S.connected=!!m.connected
+  if(S.state===0)update()
+  break
+ case 'ui_config':
+  if(m.idle_hide_s)CFG.idle=m.idle_hide_s*1000
+  if(m.auto_mini_s)CFG.mini=m.auto_mini_s*1000
+  break
+ }
+}
+LD.debug=()=>({state:S.state,asleep,collapsed,status:$('status').textContent,quote:$('quote').textContent,askVisible:!$('ask').hidden,confirm:S.confirm})
+
+// report the island box so the native window can be click-through elsewhere
+let lastRect=''
+function report(){
+ const r=bar.getBoundingClientRect()
+ const o={type:'ui_rect',x:Math.round(r.left),y:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height),asleep}
+ const k=JSON.stringify(o)
+ if(k!==lastRect){lastRect=k;LD.send(o)}
+}
+new ResizeObserver(report).observe(bar)
+setInterval(report,40)
+render(0)
+</script>
+</html>
