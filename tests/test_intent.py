@@ -164,3 +164,17 @@ def test_named_target_decides_task_or_reply(text, llm_intent, creative, expected
         intent=llm_intent, confidence=0.9, lang="tr", creative=creative, needs_vision=True, task_text=text,
         tool_calls=[], reply="Merhaba!")), {}))
     assert route(text, llm, {}).intent == expected
+
+
+@pytest.mark.parametrize(("text", "query"), [
+    ("Spotify uygulamasında Billie Eilish ara ve bir şarkısını çal", "Billie Eilish"),
+    ("Spotify'dan Ahmet Kaya çal", "Ahmet Kaya"),
+    ("Spotify aç, Billie Eilish için arama yap ve en üstteki şarkıyı çal", "Billie Eilish"),
+    ("play Arctic Monkeys on Spotify", "Arctic Monkeys"),
+])
+def test_spotify_requests_always_use_spotify_search(text, query):
+    llm = SimpleNamespace(chat=lambda *a, **k: (json.dumps(dict(
+        intent="task", confidence=0.9, lang="tr", creative=False, needs_vision=True, task_text=text,
+        tool_calls=[{"name": "open_app", "args": {"name": "Spotify"}}])), {}))
+    decision = route(text, llm, {})
+    assert decision.tool_calls == [{"name": "web_search", "args": {"query": query, "site": "spotify"}}]

@@ -111,6 +111,39 @@ def _is_action(word: str) -> bool:
     return stem != word and bool(ACTION.fullmatch(stem))
 
 
+_SPOTIFY_VERB = re.compile(r"\b(?:ara\w*|arat\w*|cal\w*|oynat\w*|dinle\w*|search|play|listen)\b")
+_SPOTIFY_DROP = re.compile(
+    r"^(?:spotify\w*|uygulama\w*|app|ara\w*|arat\w*|arama\w*|cal\w*|oynat\w*|dinle\w*|play|search|listen|"
+    r"for|on|in|the|and|to|a|ve|bir|en|ustteki|ilk|sarki\w*|parca\w*|muzik\w*|icin|ile|yap|ac|acip|sonra|then|"
+    r"song|songs|music|top|first|by|one|of|his|her|their|onun|birini|bi)$")
+
+
+def spotify_query(text: str) -> str:
+    """What to search for in "Spotify uygulamasında Billie Eilish ara ve bir şarkısını çal" -> "Billie Eilish"."""
+    kept = []
+    for word in re.findall(r"[^\s,.!?;:]+", text):
+        head = (normalize(word).split() or [""])[0]
+        if head and not _SPOTIFY_DROP.match(head):
+            kept.append(re.split(r"['’]", word)[0])
+    return " ".join(kept).strip()
+
+
+def _spotify_search(text: str, calls: list[dict], needs_vision: bool) -> tuple[list[dict], bool]:
+    """Spotify search/play requests always search through the app's own search URI. The 8B model could
+    not find Spotify's search box (it clicked the album list 16 times), and the router often only
+    opened the app."""
+    normalized = normalize(text)
+    if "spotify" not in normalized or not _SPOTIFY_VERB.search(normalized):
+        return calls, needs_vision
+    if any(c["name"] == "web_search" and c["args"].get("site") == "spotify" for c in calls):
+        return calls, needs_vision
+    query = spotify_query(text)
+    if not query:
+        return calls, needs_vision
+    calls = [c for c in calls if c["name"] not in ("open_app", "web_search", "type_text", "press")]
+    return [*calls, {"name": "web_search", "args": {"query": query, "site": "spotify"}}], needs_vision
+
+
 def _names_a_target(text: str) -> bool:
     """True when the request names where to act: an app/site/proper noun after the first word
     ("ChatGPT'ye", "Not Defteri'ne", "Spotify") or a word with a case ending after an apostrophe."""
@@ -236,6 +269,8 @@ def route(text: str, llm, context: dict) -> Route:
     if intent == "task" and valid_calls and any(c["name"] == "media" for c in calls) and len(calls) > 1:
         calls = [c for c in calls if c["name"] != "media"]
         needs_vision = True
+    if intent == "task" and valid_calls:
+        calls, needs_vision = _spotify_search(text, calls, needs_vision)
     return Route(intent, reply, calls if intent == "task" and valid_calls else [],
                  needs_vision,
                  task.strip() if isinstance(task, str) and task.strip() else text,

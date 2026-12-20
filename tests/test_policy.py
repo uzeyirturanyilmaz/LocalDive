@@ -89,3 +89,9 @@ def test_typing_requires_the_named_app(action):
     assert verdict.reason == ("Ön plandaki pencere 'Claude' (claude.exe); 'not defteri' değil. "
                               "Önce doğru pencereyi aç.")
     assert check(action, PolicyContext(said_text="merhaba", foreground=notepad, subgoal=subgoal)).kind == "allow"
+
+
+@pytest.mark.parametrize("target", ["Hesap oluştur", "Create account", "Sign up", "Kaydol"])
+def test_account_creation_needs_confirmation(target):
+    from localdive.agent import policy as pol
+    assert pol.RISKY.search(target)

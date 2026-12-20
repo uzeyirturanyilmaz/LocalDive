@@ -155,6 +155,27 @@ def _windows(ctx):
     return ctx.world.snapshot().windows
 
 
+BROWSER_PROCESSES = ("chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe")
+
+
+def _bring_forward(ctx, processes, timeout_s: float = 2.5) -> None:
+    """The page opens in a background tab/window; without this the agent re-opened Chrome and clicked
+    the taskbar to find it. Wait briefly for the app to come forward, else focus its top window."""
+    try:
+        end = time.monotonic() + timeout_s
+        while time.monotonic() < end and not ctx._stopped():
+            windows = _windows(ctx)
+            front = next((w for w in windows if w.focused), None)
+            if front is not None and (front.process or "").casefold() in processes:
+                return
+            time.sleep(0.15)
+        target = next((w for w in _windows(ctx) if (w.process or "").casefold() in processes), None)
+        if target is not None:
+            apps.focus(target)
+    except Exception:
+        pass
+
+
 def _wait(ctx, match, timeout_s):
     end = time.monotonic() + timeout_s
     while not ctx._stopped():
@@ -281,6 +302,7 @@ def run_tool(name: str, args: dict, ctx: ToolContext) -> ToolResult:
         if name in ("open_url", "web_search"):
             url = _http_url(args["url"]) if name == "open_url" else search_url(args["query"], args["site"])
             os.startfile(url)
+            _bring_forward(ctx, ("spotify.exe",) if url.startswith("spotify:") else BROWSER_PROCESSES)
             return ToolResult(True, "Web adresi açıldı.", {"url": url})
         if name == "media":
             keyboard.media(args["action"])

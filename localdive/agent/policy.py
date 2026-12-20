@@ -12,8 +12,8 @@ if TYPE_CHECKING:
     from .uia import Element
     from .world import WindowInfo
 
-RISKY = re.compile(r"\b(gönder\w*|send|sil|delete|discard|çöp|trash|satın|buy|öde|pay|paylaş\w*|post|onayla|confirm)\b",
-                   re.I)
+RISKY = re.compile(r"\b(gönder\w*|send|sil|delete|discard|çöp|trash|satın|buy|öde|pay|paylaş\w*|post|onayla|confirm|"
+                   r"hesap\s+oluştur\w*|create\s+(?:an\s+)?account|sign\s*up|kaydol\w*|kayıt\s+ol\w*)\b", re.I)
 OK_BUTTON = re.compile(r"^\s*(ok|tamam)\s*$", re.I)
 OK_WORD = re.compile(r"(?<!\w)(ok|tamam|evet|yes)(?!\w)", re.I)
 DIALOGISH = re.compile(r"(error|hata|dialog|uyar[ıi]|warning|message ?box|ileti kutusu)", re.I)

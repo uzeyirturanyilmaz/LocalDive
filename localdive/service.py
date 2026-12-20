@@ -524,13 +524,18 @@ class Service:
                 return
             self._set_state(P.UYGULUYOR)
         run_tools = getattr(self.agent, "run_tools", None)
-        if calls and not decision.needs_vision and run_tools is not None:
+        if decision.needs_vision:
+            # The agent that sees the screen types; typing blind first would type the text twice.
+            calls = [call for call in calls if call["name"] != "type_text"]
+        if calls and run_tools is not None:
             # Tools finish the run only when they cover the whole request ("Spotify'ı aç");
             # otherwise they are a head start ("Spotify'dan Ahmet Kaya çal" opens Spotify, then
             # the vision agent continues from there).
             # A generated draft for type_text is the whole creative request.
-            complete = covers(said_text, calls) or (decision.creative and any(
-                call["name"] == "type_text" for call in calls))
+            # Tools always run first as a head start; they finish the run only when the router did not ask
+            # for the screen and they cover the whole request.
+            complete = not decision.needs_vision and (covers(said_text, calls) or (decision.creative and any(
+                call["name"] == "type_text" for call in calls)))
             try:
                 result = run_tools(calls, said_text)
                 if not result.ok and getattr(result, "reason", "") in ("Onay verilmedi.", STOPPED_TEXT):

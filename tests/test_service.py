@@ -593,10 +593,7 @@ def test_tools_route_and_vision_fallback(tmp_path, ok, needs_vision):
         with c.ws:
             c.send(type="command", text="Open Notepad")
             assert c.pump(lambda m: m.get("state") == "bosta" and "uyguluyor" in c.states())
-        if needs_vision:
-            agent.run_tools.assert_not_called()
-        else:
-            agent.run_tools.assert_called_once_with(calls, "Open Notepad")
+        agent.run_tools.assert_called_once_with(calls, "Open Notepad")  # tools always give a head start
         if needs_vision or not ok:
             assert len(agent.runs) == 1 and agent.runs[0].startswith("Open Notepad")
             assert "Start Notepad" in agent.runs[0]  # the router's reading is only a hint
@@ -618,7 +615,7 @@ def test_tools_that_cover_only_part_of_request_hand_over_to_vision(tmp_path):
         svc.submit("Spotify'dan Ahmet Kaya çal")
         assert wait(lambda: len(agent.runs) == 1)
         assert agent.runs[0].startswith("Spotify'dan Ahmet Kaya çal")
-        assert "Already done before you started: Aç: Spotify" in agent.runs[0]
+        assert "Already done before you started: Ara: Spotify — Ahmet Kaya" in agent.runs[0]
         agent.run_tools.assert_called_once()
     finally:
         svc.close()

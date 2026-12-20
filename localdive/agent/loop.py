@@ -28,7 +28,10 @@ KNOWLEDGE = ("Useful facts: Chrome/Edge private (incognito, 'gizli') window = ct
              "(ctrl+shift+t only reopens a closed tab); address bar = ctrl+l; "
              "web_search with site 'spotify' opens the Spotify app's search results for a song or artist; "
              "Windows Start search = win, then type the app name, then enter. In Spotify search results, start the top "
-             "result with its own green play button, not the play/pause button in the bottom player bar.")
+             "result with its own green play button, not the play/pause button in the bottom player bar. "
+             "To search Spotify use web_search with site 'spotify' instead of clicking its search box. "
+             "Incognito (gizli) windows are not signed in: open Gmail and other accounts with the open_url tool, "
+             "which uses the normal signed-in window.")
 DECLINED = "Onay verilmedi; durdum."
 STUCK_LIMIT = 4
 STUCK = "Ajan takıldı: üst üste 4 adım uygulanamadı"
