@@ -18,6 +18,7 @@ from . import protocol as P
 from .agent import executor
 from .config import ROOT, Settings, load_settings, save_settings
 from .intent import Route, answer, covers, detect_language, route, stop_requested
+from .tools import tool_label
 from .learning import reflect, select
 from .learning.store import Store
 from .speech import WAKE, is_hallucination, wake_split as _speech_wake_split
@@ -25,6 +26,9 @@ import difflib
 
 log = logging.getLogger("localdive.service")
 LISTEN_WINDOW_S = 8.0
+# Speech that starts this soon after a voice command ended is the rest of the same sentence
+# ("ChatGPT ara, web sitesine gir … ve merhaba mesajını gönder").
+CONTINUE_S = 2.5
 CREATE_NO_WINDOW = 0x08000000
 BROWSERS = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "chromium"}
 BROWSER_SITES = {"youtube": "youtube.com", "gmail": "mail.google.com", "spotify": "spotify.com"}
@@ -51,6 +55,13 @@ def _foreground_scope(snapshot) -> tuple[str, str | None]:
         if re.search(rf"\b{re.escape(name)}\b", title):
             return app, host
     return app, None
+
+
+LANGUAGE_MODES = {"tr": ("tr", "en"), "en": ("en",)}
+
+
+def language_mode(settings) -> str:
+    return "en" if tuple(settings.languages) == ("en",) else "tr"
 
 
 def wake_split(text: str) -> tuple[bool, str]:
@@ -124,6 +135,9 @@ class Service:
         self._queue: collections.deque[tuple[str, float]] = collections.deque()
         self._pending_confirms: set[str] = set()
         self._listen_until = 0.0
+        self._wake_listen = False
+        self._last_voice_cmd: tuple[str, float] | None = None
+        self._prev_command = ""
         self._last_latency = 0
         self._last_step_t: float | None = None
         self._running = False
@@ -164,7 +178,7 @@ class Service:
     def status_msg(self) -> dict:
         used, total = self.gpu_probe()
         return {"type": P.STATUS, "model": self.settings.model, "latency_ms": int(self._last_latency),
-                "gpu_used_mb": used, "gpu_total_mb": total}
+                "gpu_used_mb": used, "gpu_total_mb": total, "language": language_mode(self.settings)}
 
     # ------------------------------------------------------------------ EventSink (called from agent thread)
     def emit(self, type: str, **payload) -> None:
@@ -222,6 +236,9 @@ class Service:
         with self._lock:
             active = self._busy
             listening = time.monotonic() < self._listen_until
+        if active and wake:
+            self._wake_during_run()
+            return
         if active or not (wake or listening):
             return
         if wake and not active:
@@ -231,11 +248,27 @@ class Service:
 
     def _on_final(self, text: str, secs: float = 0.0) -> None:
         try:
-            self._handle_final(text)
+            self._handle_final(text, secs)
         except Exception:
             log.exception("on_final failed")
 
-    def _handle_final(self, text: str) -> None:
+    def _wake_during_run(self) -> None:
+        """The wake word while a run is going means "stop, I'm talking to you": stop now and listen."""
+        with self._lock:
+            if not self._busy:
+                return
+            self._listen_until = time.monotonic() + LISTEN_WINDOW_S
+            self._wake_listen = True
+        log.info("wake word during run: stopping and listening")
+        self.stop()
+
+    def _continuation(self, text: str, started: float) -> str | None:
+        last = self._last_voice_cmd
+        if last is None or not 0.0 <= started - last[1] < CONTINUE_S:
+            return None
+        return f"{last[0].rstrip()} {text.strip()}"
+
+    def _handle_final(self, text: str, secs: float = 0.0) -> None:
         # The speech callback provides duration; its arrival is the endpoint time available here.
         now = time.monotonic()
         if is_hallucination(text):
@@ -245,13 +278,27 @@ class Service:
         with self._lock:
             active = self._busy
             listening = now < self._listen_until
+        merged = None if wake or is_stop_phrase(text, True) else self._continuation(text, now - secs)
+        if merged:
+            log.info("continuation: %r", merged)
+            self._last_voice_cmd = (merged, now)
+            if active:
+                self._interrupt(merged, now)
+            else:
+                self._send({"type": P.TRANSCRIPT, "text": merged, "final": True})
+                self.submit(merged, now)
+            return
         if active:
             # While a run is going, speech without the wake word is ignored (background, talking to
-            # someone else). "Dur" stops; "LocalDive, <new command>" replaces the current run.
+            # someone else). "Dur" stops; "LocalDive" stops and listens; "LocalDive, <command>"
+            # replaces the current run.
             if is_stop_phrase(text, self._task_active):
                 self._voice_stop(now)
             elif wake and cmd.strip():
+                self._last_voice_cmd = (cmd.strip(), now)
                 self._interrupt(cmd.strip(), now)
+            elif wake:
+                self._wake_during_run()
             else:
                 log.info("ignored during run: %r", text)
             return
@@ -265,6 +312,7 @@ class Service:
         cmd = (cmd if wake else text).strip()
         if cmd:
             self._listen_until = 0.0
+            self._last_voice_cmd = (cmd, now)
             log.info("command: %r", cmd)
             self._send({"type": P.TRANSCRIPT, "text": cmd, "final": True})
             self.submit(cmd, now)
@@ -309,8 +357,10 @@ class Service:
         self._task_active = False
         self._worker_thread = None
         self._pending_confirms.clear()
-        self._state = P.BOSTA
-        self._send({"type": P.STATE, "state": P.BOSTA})
+        # Stopped by the wake word: the island shows that LocalDive is listening for the next command.
+        self._state = P.DINLIYOR if self._wake_listen and time.monotonic() < self._listen_until else P.BOSTA
+        self._wake_listen = False
+        self._send({"type": P.STATE, "state": self._state})
 
     def _worker(self, item: tuple[str, float]) -> None:
         try:
@@ -370,14 +420,20 @@ class Service:
             foreground = getattr(snapshot, "foreground", None)
             if foreground is None:
                 foreground = next((w for w in getattr(snapshot, "windows", ()) if w.focused), None)
-            decision = route(cmd, self.llm, {"foreground_title": foreground.title if foreground else ""})
+            decision = route(cmd, self.llm, {
+                "foreground_title": foreground.title if foreground else "",
+                "foreground_app": getattr(foreground, "process", "") if foreground else "",
+                "previous_command": self._prev_command,
+            })
+            if decision.intent == "task":
+                self._prev_command = cmd
             metrics.update(intent=decision.intent, t_route_done=time.monotonic())
             with self._lock:
                 if self._cancelled.is_set():
                     return
                 self._task_active = decision.intent == "task"
                 label = {"chat": "Sohbet", "question": "Soru", "clarify": "Açıklama",
-                         "task": f"Görev: {decision.task_text or cmd}", "stop": "Durdur"}[decision.intent]
+                         "task": f"Görev: {cmd}", "stop": "Durdur"}[decision.intent]
                 self._send({"type": P.INTENT, "intent": decision.intent, "label": label})
             if decision.intent == "stop":
                 self.stop()
@@ -401,11 +457,18 @@ class Service:
                 return
             self._history.extend(({"role": "user", "content": cmd}, {"role": "assistant", "content": reply}))
             self._send({"type": P.REPLY, "text": reply, "lang": lang})
-            # A short follow-up may come without the wake word.
+            # A short follow-up may come without the wake word. It is a new request, not the rest
+            # of the answered one.
             self._listen_until = time.monotonic() + LISTEN_WINDOW_S
+            self._last_voice_cmd = None
 
     def _run_task(self, decision: Route, said_text: str) -> None:
-        task = decision.task_text or said_text
+        # The agent works from the user's own words. The router's paraphrase is only a hint (it once
+        # turned "ChatGPT'ye merhaba, benim adım LocalDive mesajını gönder" into "LocalDive mesajını gönder").
+        task = said_text
+        hint = (decision.task_text or "").strip()
+        if hint and hint.casefold().strip(" .") != said_text.casefold().strip(" ."):
+            task += f"\n(Possible meaning, in case speech recognition misheard a word: {hint})"
         calls = decision.tool_calls
         if decision.creative:
             draft = answer(self.llm, said_text, list(self._history), creative=True)
@@ -431,8 +494,12 @@ class Service:
             complete = covers(said_text, calls) or (decision.creative and any(
                 call["name"] == "type_text" for call in calls))
             try:
-                if run_tools(calls, said_text).ok and complete:
-                    return
+                if run_tools(calls, said_text).ok:
+                    if complete:
+                        return
+                    # Tell the agent what is already done so it does not do it again.
+                    task += "\nAlready done before you started: " + "; ".join(
+                        tool_label(call["name"], call.get("args") or {}) for call in calls)
             except Exception:
                 log.exception("Araç çalıştırılamadı")
         if not self._cancelled.is_set():
@@ -531,6 +598,20 @@ class Service:
             self.agent.resume()
         self._set_state(P.UYGULUYOR if busy else P.BOSTA)
 
+    def set_language(self, mode: str) -> None:
+        """'tr': Turkish with English words/sentences allowed; 'en': English only."""
+        if mode not in LANGUAGE_MODES:
+            return
+        self.settings.languages = LANGUAGE_MODES[mode]
+        speech_settings = getattr(self.speech, "settings", None)
+        if speech_settings is not None and speech_settings is not self.settings:
+            speech_settings.languages = LANGUAGE_MODES[mode]
+        try:
+            self.save(self.settings)
+        except Exception:
+            log.exception("Ayarlar kaydedilemedi")
+        self._send(self.status_msg())
+
     def set_model(self, name: str) -> None:
         try:
             self.llm.switch_model(name)
@@ -562,6 +643,8 @@ class Service:
             self.pause()
         elif t == P.RESUME:
             self.resume()
+        elif t == "set_language":
+            self.set_language(str(msg.get("mode", "")))
         elif t == P.SET_MODEL:
             threading.Thread(target=self.set_model, args=(str(msg.get("name", "")),), daemon=True).start()
         elif t == P.LESSONS:

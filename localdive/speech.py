@@ -49,8 +49,9 @@ def is_hallucination(text: str) -> bool:
     # The same word over and over ("Google, Google, Google, Google.") is a decoding loop.
     return len(words) >= 3 and len(set(words)) == 1
 MIN_VOICED_S = 0.6      # less voiced audio than this is a noise blip, not an utterance
-END_SILENCE_S = 0.8
-COMPLETE_SILENCE_S = 0.3
+# A pause to breathe mid-command is often 0.5-1 s. Cutting at 0.3 s sent half sentences to the agent.
+END_SILENCE_S = 1.3
+COMPLETE_SILENCE_S = 0.7
 MAX_UTT_S = 15.0
 PREROLL_S = 0.3
 PARTIAL_EVERY_S = 0.4
@@ -192,9 +193,9 @@ _ENGLISH_CONTINUATION = re.compile(
 
 
 def _looks_complete(text: str, lang: str) -> bool:
-    text = text.rstrip().rstrip("\"'”’»)]}").rstrip()
-    if text.endswith((".", "!", "?", "…")):
-        return True
+    # Whisper puts a full stop after almost every partial, so punctuation says nothing about whether the
+    # user has finished; judge by the last word only.
+    text = text.rstrip().rstrip("\"'”’»)]}.!?…,;: ").rstrip()
     if lang == "tr":
         words = text.translate(str.maketrans("Iİ", "ıi")).lower().split()
         return bool(words and words[-1] not in {"bir", "her"} and _TURKISH_END.search(words[-1]))
@@ -295,20 +296,32 @@ class Speech:
                         and getattr(s, "avg_logprob", 0.0) < LOGPROB_MIN)]
         return " ".join(kept).strip(), info.language
 
+    def _language(self, audio: np.ndarray) -> str:
+        """The most likely language among the allowed ones (Turkish mode: tr/en; English mode: en only).
+        Never a third language: Whisper sometimes heard Turkish as Russian."""
+        allowed = tuple(self.settings.languages) or ("tr",)
+        if len(allowed) == 1:
+            return allowed[0]
+        try:
+            _, _, probs = self._model.detect_language(audio)
+        except Exception:
+            return allowed[0]
+        scores = dict(probs)
+        return max(allowed, key=lambda lang: scores.get(lang, 0.0))
+
     def transcribe(self, audio: np.ndarray) -> tuple[str, str]:
         self.load()
         audio = np.asarray(audio, dtype=np.float32).flatten()
-        allowed = tuple(self.settings.languages)
         with self._model_lock:
-            text, lang = self._run(audio, None, 5, True)
-            if lang not in allowed:
-                text, lang = self._run(audio, allowed[0], 5, True)
+            lang = self._language(audio)
+            text, _ = self._run(audio, lang, 5, True)
         return text, lang
 
     def _quick(self, audio: np.ndarray) -> tuple[str, str]:
         with self._model_lock:
-            return self._run(audio, self.settings.languages[0] if len(self.settings.languages) == 1 else None,
-                             1, False)
+            lang = self._language(audio)
+            text, _ = self._run(audio, lang, 1, False)
+        return text, lang
 
     # ---- mic loop
     def mute(self, flag: bool) -> None:

@@ -1,0 +1,802 @@
+[
+ {
+  "id": "tr_001",
+  "lang": "tr",
+  "text": "Hey LocalDive, YouTube'da lofi müzik araması yap"
+ },
+ {
+  "id": "tr_002",
+  "lang": "tr",
+  "text": "Spotify'ı aç"
+ },
+ {
+  "id": "tr_003",
+  "lang": "tr",
+  "text": "Hey LocalDive, Spotify'dan Ahmet Kaya çal"
+ },
+ {
+  "id": "tr_004",
+  "lang": "tr",
+  "text": "Sesi biraz kıs"
+ },
+ {
+  "id": "tr_005",
+  "lang": "tr",
+  "text": "Sesi sonuna kadar aç"
+ },
+ {
+  "id": "tr_006",
+  "lang": "tr",
+  "text": "Bir sonraki şarkıya geç"
+ },
+ {
+  "id": "tr_007",
+  "lang": "tr",
+  "text": "Önceki şarkıyı çal"
+ },
+ {
+  "id": "tr_008",
+  "lang": "tr",
+  "text": "Müziği durdur"
+ },
+ {
+  "id": "tr_009",
+  "lang": "tr",
+  "text": "Hey LocalDive, gizli sekme aç"
+ },
+ {
+  "id": "tr_010",
+  "lang": "tr",
+  "text": "Yeni bir sekme aç"
+ },
+ {
+  "id": "tr_011",
+  "lang": "tr",
+  "text": "Bu sekmeyi kapat"
+ },
+ {
+  "id": "tr_012",
+  "lang": "tr",
+  "text": "Chrome'da son kapattığım sekmeyi geri aç"
+ },
+ {
+  "id": "tr_013",
+  "lang": "tr",
+  "text": "Hey LocalDive, Not Defteri'ni aç ve merhaba yaz"
+ },
+ {
+  "id": "tr_014",
+  "lang": "tr",
+  "text": "Hesap makinesini aç"
+ },
+ {
+  "id": "tr_015",
+  "lang": "tr",
+  "text": "Dosya Gezgini'nde İndirilenler klasörünü aç"
+ },
+ {
+  "id": "tr_016",
+  "lang": "tr",
+  "text": "Masaüstündeki dosyaları göster"
+ },
+ {
+  "id": "tr_017",
+  "lang": "tr",
+  "text": "Ayarlar'dan ekran parlaklığını düşür"
+ },
+ {
+  "id": "tr_018",
+  "lang": "tr",
+  "text": "Bluetooth ayarlarını aç"
+ },
+ {
+  "id": "tr_019",
+  "lang": "tr",
+  "text": "Hey LocalDive, bugün hava nasıl"
+ },
+ {
+  "id": "tr_020",
+  "lang": "tr",
+  "text": "Saat kaç"
+ },
+ {
+  "id": "tr_021",
+  "lang": "tr",
+  "text": "Beni duyuyor musun"
+ },
+ {
+  "id": "tr_022",
+  "lang": "tr",
+  "text": "Teşekkürler, bu kadar yeter"
+ },
+ {
+  "id": "tr_023",
+  "lang": "tr",
+  "text": "Dur"
+ },
+ {
+  "id": "tr_024",
+  "lang": "tr",
+  "text": "LocalDive dur"
+ },
+ {
+  "id": "tr_025",
+  "lang": "tr",
+  "text": "İptal et"
+ },
+ {
+  "id": "tr_026",
+  "lang": "tr",
+  "text": "Hey LocalDive, Gmail'i aç ve son gelen maili göster"
+ },
+ {
+  "id": "tr_027",
+  "lang": "tr",
+  "text": "Gmail'de yeni bir taslak oluştur ama gönderme"
+ },
+ {
+  "id": "tr_028",
+  "lang": "tr",
+  "text": "Bu sayfayı biraz aşağı kaydır"
+ },
+ {
+  "id": "tr_029",
+  "lang": "tr",
+  "text": "Sayfanın en üstüne çık"
+ },
+ {
+  "id": "tr_030",
+  "lang": "tr",
+  "text": "Arama kutusuna tıkla"
+ },
+ {
+  "id": "tr_031",
+  "lang": "tr",
+  "text": "Bu videoyu durdur"
+ },
+ {
+  "id": "tr_032",
+  "lang": "tr",
+  "text": "Videoyu tam ekran yap"
+ },
+ {
+  "id": "tr_033",
+  "lang": "tr",
+  "text": "Hey LocalDive, YouTube'da en üstteki videoyu aç"
+ },
+ {
+  "id": "tr_034",
+  "lang": "tr",
+  "text": "Bir önceki sayfaya dön"
+ },
+ {
+  "id": "tr_035",
+  "lang": "tr",
+  "text": "Sayfayı yenile"
+ },
+ {
+  "id": "tr_036",
+  "lang": "tr",
+  "text": "Bunu kopyala ve Not Defteri'ne yapıştır"
+ },
+ {
+  "id": "tr_037",
+  "lang": "tr",
+  "text": "Pencereyi küçült"
+ },
+ {
+  "id": "tr_038",
+  "lang": "tr",
+  "text": "Bu pencereyi tam ekran yap"
+ },
+ {
+  "id": "tr_039",
+  "lang": "tr",
+  "text": "Hey LocalDive, Discord'u aç"
+ },
+ {
+  "id": "tr_040",
+  "lang": "tr",
+  "text": "Steam'i aç ve kütüphaneme git"
+ },
+ {
+  "id": "tr_041",
+  "lang": "tr",
+  "text": "Hey LocalDive, sahibinden'de ikinci el bisiklet ara"
+ },
+ {
+  "id": "tr_042",
+  "lang": "tr",
+  "text": "Hepsiburada'da kulaklık araması yap"
+ },
+ {
+  "id": "tr_043",
+  "lang": "tr",
+  "text": "Trendyol'u aç"
+ },
+ {
+  "id": "tr_044",
+  "lang": "tr",
+  "text": "Hey LocalDive, Google'da İstanbul hava durumu ara"
+ },
+ {
+  "id": "tr_045",
+  "lang": "tr",
+  "text": "Haritalarda en yakın eczaneyi bul"
+ },
+ {
+  "id": "tr_046",
+  "lang": "tr",
+  "text": "Hey LocalDive, yarın sabah sekizde alarm kur"
+ },
+ {
+  "id": "tr_047",
+  "lang": "tr",
+  "text": "Takvime cuma günü toplantı ekle"
+ },
+ {
+  "id": "tr_048",
+  "lang": "tr",
+  "text": "Ekran görüntüsü al"
+ },
+ {
+  "id": "tr_049",
+  "lang": "tr",
+  "text": "Hey LocalDive, indirdiğim son dosyayı aç"
+ },
+ {
+  "id": "tr_050",
+  "lang": "tr",
+  "text": "Bu klasörde yeni bir klasör oluştur ve adını projeler koy"
+ },
+ {
+  "id": "tr_051",
+  "lang": "tr",
+  "text": "Masaüstündeki resimleri bir klasöre topla"
+ },
+ {
+  "id": "tr_052",
+  "lang": "tr",
+  "text": "Hey LocalDive, WhatsApp'ı aç"
+ },
+ {
+  "id": "tr_053",
+  "lang": "tr",
+  "text": "Annemin sohbetini aç ama bir şey yazma"
+ },
+ {
+  "id": "tr_054",
+  "lang": "tr",
+  "text": "Hey LocalDive, bilgisayarın ses ayarlarını aç"
+ },
+ {
+  "id": "tr_055",
+  "lang": "tr",
+  "text": "Mikrofon ayarlarına bak"
+ },
+ {
+  "id": "tr_056",
+  "lang": "tr",
+  "text": "Wi-Fi'ye bağlı mıyım kontrol et"
+ },
+ {
+  "id": "tr_057",
+  "lang": "tr",
+  "text": "Hey LocalDive, bana kısa bir şiir yaz"
+ },
+ {
+  "id": "tr_058",
+  "lang": "tr",
+  "text": "Not Defteri'ne yarın yapılacakların listesini yaz"
+ },
+ {
+  "id": "tr_059",
+  "lang": "tr",
+  "text": "Ekmek, süt ve yumurta al diye not yaz"
+ },
+ {
+  "id": "tr_060",
+  "lang": "tr",
+  "text": "Hey LocalDive, bu sayfadaki yazıyı özetle"
+ },
+ {
+  "id": "tr_061",
+  "lang": "tr",
+  "text": "Bu kelimenin anlamı ne"
+ },
+ {
+  "id": "tr_062",
+  "lang": "tr",
+  "text": "Türkiye'nin başkenti neresi"
+ },
+ {
+  "id": "tr_063",
+  "lang": "tr",
+  "text": "Hey LocalDive, Chrome'u aç ve sonra YouTube'a gir"
+ },
+ {
+  "id": "tr_064",
+  "lang": "tr",
+  "text": "Önce Spotify'ı aç, sonra çalma listemi bul"
+ },
+ {
+  "id": "tr_065",
+  "lang": "tr",
+  "text": "Sekmeler arasında bir sonrakine geç"
+ },
+ {
+  "id": "tr_066",
+  "lang": "tr",
+  "text": "Hey LocalDive, şu an çalan şarkının adı ne"
+ },
+ {
+  "id": "tr_067",
+  "lang": "tr",
+  "text": "Bu şarkıyı beğendiklerime ekle"
+ },
+ {
+  "id": "tr_068",
+  "lang": "tr",
+  "text": "Karıştırmayı aç"
+ },
+ {
+  "id": "tr_069",
+  "lang": "tr",
+  "text": "Hey LocalDive, ses kaydediciyi aç"
+ },
+ {
+  "id": "tr_070",
+  "lang": "tr",
+  "text": "Fotoğraflar uygulamasını aç"
+ },
+ {
+  "id": "tr_071",
+  "lang": "tr",
+  "text": "Hey LocalDive, görev yöneticisini aç"
+ },
+ {
+  "id": "tr_072",
+  "lang": "tr",
+  "text": "Bilgisayarı uyku moduna alma, sadece ekranı kapat"
+ },
+ {
+  "id": "tr_073",
+  "lang": "tr",
+  "text": "Hey LocalDive, bu dosyanın adını değiştir"
+ },
+ {
+  "id": "tr_074",
+  "lang": "tr",
+  "text": "Geri dönüşüm kutusunu aç"
+ },
+ {
+  "id": "tr_075",
+  "lang": "tr",
+  "text": "Hey LocalDive, aramayı kapat ve ana sayfaya dön"
+ },
+ {
+  "id": "tr_076",
+  "lang": "tr",
+  "text": "Arama sonuçlarında ikinci linke tıkla"
+ },
+ {
+  "id": "tr_077",
+  "lang": "tr",
+  "text": "Şu mavi butona tıkla"
+ },
+ {
+  "id": "tr_078",
+  "lang": "tr",
+  "text": "Giriş yap butonuna bas ama şifre yazma"
+ },
+ {
+  "id": "tr_079",
+  "lang": "tr",
+  "text": "Hey LocalDive, kaydet"
+ },
+ {
+  "id": "tr_080",
+  "lang": "tr",
+  "text": "Bu değişiklikleri kaydet ve pencereyi kapatma"
+ },
+ {
+  "id": "tr_081",
+  "lang": "tr",
+  "text": "Hey LocalDive, sesi kapat"
+ },
+ {
+  "id": "tr_082",
+  "lang": "tr",
+  "text": "Sesi yüzde elliye getir"
+ },
+ {
+  "id": "tr_083",
+  "lang": "tr",
+  "text": "Hey LocalDive, bekle bir saniye"
+ },
+ {
+  "id": "tr_084",
+  "lang": "tr",
+  "text": "Tamam devam et"
+ },
+ {
+  "id": "tr_085",
+  "lang": "tr",
+  "text": "Hayır onu değil, diğerini aç"
+ },
+ {
+  "id": "tr_086",
+  "lang": "tr",
+  "text": "Yanlış oldu, geri al"
+ },
+ {
+  "id": "tr_087",
+  "lang": "tr",
+  "text": "Hey LocalDive, aç şunu"
+ },
+ {
+  "id": "tr_088",
+  "lang": "tr",
+  "text": "Hey LocalDive, bu siteyi yer imlerine ekle"
+ },
+ {
+  "id": "tr_089",
+  "lang": "tr",
+  "text": "Hey LocalDive, en son ne yaptın"
+ },
+ {
+  "id": "tr_090",
+  "lang": "tr",
+  "text": "YouTube'da kedi videoları aç"
+ },
+ {
+  "id": "mix_001",
+  "lang": "mix",
+  "text": "Hey LocalDive, YouTube'da the last of us gameplay ara ve en üstteki videoya tıkla"
+ },
+ {
+  "id": "mix_002",
+  "lang": "mix",
+  "text": "Spotify'da Billie Eilish araması yap"
+ },
+ {
+  "id": "mix_003",
+  "lang": "mix",
+  "text": "Hey LocalDive, ChatGPT'ye merhaba benim adım LocalDive yaz ama gönderme"
+ },
+ {
+  "id": "mix_004",
+  "lang": "mix",
+  "text": "Chrome'da incognito mode aç"
+ },
+ {
+  "id": "mix_005",
+  "lang": "mix",
+  "text": "VS Code'u aç ve son projeyi getir"
+ },
+ {
+  "id": "mix_006",
+  "lang": "mix",
+  "text": "Hey LocalDive, Discord'da general kanalına git"
+ },
+ {
+  "id": "mix_007",
+  "lang": "mix",
+  "text": "YouTube'da best of lofi hip hop çal"
+ },
+ {
+  "id": "mix_008",
+  "lang": "mix",
+  "text": "Spotify'da Daily Mix 1'i aç"
+ },
+ {
+  "id": "mix_009",
+  "lang": "mix",
+  "text": "Hey LocalDive, Google Drive'da yeni bir folder oluştur"
+ },
+ {
+  "id": "mix_010",
+  "lang": "mix",
+  "text": "Steam'de Counter Strike'ı başlat"
+ },
+ {
+  "id": "mix_011",
+  "lang": "mix",
+  "text": "Hey LocalDive, Netflix'te Stranger Things'i aç"
+ },
+ {
+  "id": "mix_012",
+  "lang": "mix",
+  "text": "Gmail'de inbox'ı yenile"
+ },
+ {
+  "id": "mix_013",
+  "lang": "mix",
+  "text": "Twitter'da trending'e bak"
+ },
+ {
+  "id": "mix_014",
+  "lang": "mix",
+  "text": "Hey LocalDive, GitHub'da LocalDive repo'sunu aç"
+ },
+ {
+  "id": "mix_015",
+  "lang": "mix",
+  "text": "Chrome'da dark mode'u aç"
+ },
+ {
+  "id": "mix_016",
+  "lang": "mix",
+  "text": "Hey LocalDive, Spotify'da Arctic Monkeys'den Do I Wanna Know çal"
+ },
+ {
+  "id": "mix_017",
+  "lang": "mix",
+  "text": "YouTube'da Minecraft speedrun world record ara"
+ },
+ {
+  "id": "mix_018",
+  "lang": "mix",
+  "text": "Hey LocalDive, Claude'u aç ve yeni chat başlat"
+ },
+ {
+  "id": "mix_019",
+  "lang": "mix",
+  "text": "ChatGPT'de yeni conversation aç"
+ },
+ {
+  "id": "mix_020",
+  "lang": "mix",
+  "text": "Hey LocalDive, Instagram'ı aç ve DM'lere bak"
+ },
+ {
+  "id": "mix_021",
+  "lang": "mix",
+  "text": "Spotify'da shuffle'ı kapat"
+ },
+ {
+  "id": "mix_022",
+  "lang": "mix",
+  "text": "Hey LocalDive, Twitch'te Kendine Müzisyen'in yayınını aç"
+ },
+ {
+  "id": "mix_023",
+  "lang": "mix",
+  "text": "YouTube'da subscribe olduğum kanallara bak"
+ },
+ {
+  "id": "mix_024",
+  "lang": "mix",
+  "text": "Chrome'da bookmarks bar'ı göster"
+ },
+ {
+  "id": "mix_025",
+  "lang": "mix",
+  "text": "Hey LocalDive, Google Translate'te bunu English'e çevir"
+ },
+ {
+  "id": "mix_026",
+  "lang": "mix",
+  "text": "Notion'da yeni bir page oluştur"
+ },
+ {
+  "id": "mix_027",
+  "lang": "mix",
+  "text": "Hey LocalDive, OBS'i aç ve recording'i başlatma"
+ },
+ {
+  "id": "mix_028",
+  "lang": "mix",
+  "text": "Spotify'da liked songs'u aç"
+ },
+ {
+  "id": "mix_029",
+  "lang": "mix",
+  "text": "Hey LocalDive, Valorant'ı aç"
+ },
+ {
+  "id": "mix_030",
+  "lang": "mix",
+  "text": "YouTube'da Kurzgesagt'ın son videosunu aç"
+ },
+ {
+  "id": "mix_031",
+  "lang": "mix",
+  "text": "Hey LocalDive, Outlook'ta yeni mail yaz ama send'e basma"
+ },
+ {
+  "id": "mix_032",
+  "lang": "mix",
+  "text": "Zoom meeting linkini aç"
+ },
+ {
+  "id": "mix_033",
+  "lang": "mix",
+  "text": "Hey LocalDive, Teams'te status'umu busy yap"
+ },
+ {
+  "id": "mix_034",
+  "lang": "mix",
+  "text": "Chrome'da downloads sayfasını aç"
+ },
+ {
+  "id": "mix_035",
+  "lang": "mix",
+  "text": "Hey LocalDive, Spotify'da podcast kısmına git"
+ },
+ {
+  "id": "mix_036",
+  "lang": "mix",
+  "text": "YouTube Music'te chill playlist aç"
+ },
+ {
+  "id": "mix_037",
+  "lang": "mix",
+  "text": "Hey LocalDive, Figma'yı aç"
+ },
+ {
+  "id": "mix_038",
+  "lang": "mix",
+  "text": "Google Docs'ta yeni document oluştur"
+ },
+ {
+  "id": "mix_039",
+  "lang": "mix",
+  "text": "Hey LocalDive, Reddit'te r/pcmasterrace'e gir"
+ },
+ {
+  "id": "mix_040",
+  "lang": "mix",
+  "text": "Epic Games launcher'ı aç"
+ },
+ {
+  "id": "en_001",
+  "lang": "en",
+  "text": "Hey LocalDive, open YouTube"
+ },
+ {
+  "id": "en_002",
+  "lang": "en",
+  "text": "Search for lofi hip hop on YouTube"
+ },
+ {
+  "id": "en_003",
+  "lang": "en",
+  "text": "Play the next song"
+ },
+ {
+  "id": "en_004",
+  "lang": "en",
+  "text": "Pause the music"
+ },
+ {
+  "id": "en_005",
+  "lang": "en",
+  "text": "Turn the volume down a little"
+ },
+ {
+  "id": "en_006",
+  "lang": "en",
+  "text": "Hey LocalDive, open a new incognito window"
+ },
+ {
+  "id": "en_007",
+  "lang": "en",
+  "text": "Close this tab"
+ },
+ {
+  "id": "en_008",
+  "lang": "en",
+  "text": "Open Notepad and type hello world"
+ },
+ {
+  "id": "en_009",
+  "lang": "en",
+  "text": "Hey LocalDive, what time is it"
+ },
+ {
+  "id": "en_010",
+  "lang": "en",
+  "text": "Can you hear me"
+ },
+ {
+  "id": "en_011",
+  "lang": "en",
+  "text": "Stop"
+ },
+ {
+  "id": "en_012",
+  "lang": "en",
+  "text": "LocalDive stop"
+ },
+ {
+  "id": "en_013",
+  "lang": "en",
+  "text": "Hey LocalDive, open Spotify and play something by Billie Eilish"
+ },
+ {
+  "id": "en_014",
+  "lang": "en",
+  "text": "Scroll down a bit"
+ },
+ {
+  "id": "en_015",
+  "lang": "en",
+  "text": "Go back to the previous page"
+ },
+ {
+  "id": "en_016",
+  "lang": "en",
+  "text": "Hey LocalDive, take a screenshot"
+ },
+ {
+  "id": "en_017",
+  "lang": "en",
+  "text": "Open the downloads folder"
+ },
+ {
+  "id": "en_018",
+  "lang": "en",
+  "text": "Hey LocalDive, open Gmail but do not send anything"
+ },
+ {
+  "id": "en_019",
+  "lang": "en",
+  "text": "Click the first search result"
+ },
+ {
+  "id": "en_020",
+  "lang": "en",
+  "text": "Hey LocalDive, mute the sound"
+ },
+ {
+  "id": "en_021",
+  "lang": "en",
+  "text": "Open settings and turn on dark mode"
+ },
+ {
+  "id": "en_022",
+  "lang": "en",
+  "text": "Hey LocalDive, write a short poem in Notepad"
+ },
+ {
+  "id": "en_023",
+  "lang": "en",
+  "text": "What is the capital of Japan"
+ },
+ {
+  "id": "en_024",
+  "lang": "en",
+  "text": "Hey LocalDive, open Discord"
+ },
+ {
+  "id": "en_025",
+  "lang": "en",
+  "text": "Search Google for the weather in Istanbul"
+ },
+ {
+  "id": "en_026",
+  "lang": "en",
+  "text": "Make this window full screen"
+ },
+ {
+  "id": "en_027",
+  "lang": "en",
+  "text": "Hey LocalDive, open Visual Studio Code"
+ },
+ {
+  "id": "en_028",
+  "lang": "en",
+  "text": "Open a new tab and go to github dot com"
+ },
+ {
+  "id": "en_029",
+  "lang": "en",
+  "text": "Hey LocalDive, never mind"
+ },
+ {
+  "id": "en_030",
+  "lang": "en",
+  "text": "Thanks, that's all"
+ }
+]

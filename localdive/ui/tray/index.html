@@ -63,6 +63,9 @@ kbd{font:12px "Segoe UI";border:1px solid #ffffff50;border-radius:4px;padding:1p
 <div class="label">Model</div>
 <button class="entry model" data-model="qwen3-vl-8b" aria-pressed="false"><span>Kaliteli<small>Qwen3-VL 8B</small></span></button>
 <button class="entry model" data-model="gui-owl-1.5-4b" aria-pressed="false"><span>Hızlı<small>GUI-Owl 4B</small></span></button>
+<div class="label">Konuşma dili</div>
+<button class="entry model language" data-language="tr" aria-pressed="false"><span>Türkçe<small>Türkçe + İngilizce</small></span></button>
+<button class="entry model language" data-language="en" aria-pressed="false"><span>English<small>Yalnızca İngilizce</small></span></button>
 <button class="entry" id="lessons" aria-expanded="false">Öğrendiklerim</button>
 <div id="panel" hidden></div>
 <button class="entry" id="mic" aria-expanded="false">Mikrofon</button>
@@ -95,7 +98,7 @@ const icon=name=>svg('<path d="'+paths[name]+'"/>')
 const keys=['bosta','dinliyor','dusunuyor','uyguluyor','onay','duraklatildi','gizli']
 const names=['Boşta','Dinliyor','Düşünüyor','Uyguluyor','Onay bekliyor','Duraklatıldı','Boşta']
 const tones=['#cedbea','#63f5d3','#aabaff','#64f1d2','#ffce83','#c7d3e5','#cedbea','#64f1d2']
-const T={state:0,plan:[],cur:0,label:'',model:'',latency:null,used:null,total:null,connected:true}
+const T={state:0,plan:[],cur:0,label:'',model:'',latency:null,used:null,total:null,connected:true,language:''}
 const fly=$('fly')
 
 $('mouse').insertAdjacentHTML('afterbegin',icon('mouse'))
@@ -103,7 +106,8 @@ $('exit').insertAdjacentHTML('afterbegin',icon('exit'))
 $('startup').insertAdjacentHTML('afterbegin',icon('play'))
 $('lessons').insertAdjacentHTML('afterbegin',icon('book'));$('lessons').insertAdjacentHTML('beforeend',icon('right'))
 $('mic').insertAdjacentHTML('afterbegin',icon('mic'));$('mic').insertAdjacentHTML('beforeend',icon('right'))
-document.querySelectorAll('.model').forEach(b=>{b.insertAdjacentHTML('afterbegin',icon('chip'));b.insertAdjacentHTML('beforeend',icon('check'))})
+document.querySelectorAll('.model:not(.language)').forEach(b=>{b.insertAdjacentHTML('afterbegin',icon('chip'));b.insertAdjacentHTML('beforeend',icon('check'))})
+document.querySelectorAll('.language').forEach(b=>{b.insertAdjacentHTML('afterbegin',icon('mic'));b.insertAdjacentHTML('beforeend',icon('check'))})
 
 const fmt=(n,d)=>n.toFixed(d).replace('.',',')
 function renderMeta(){
@@ -112,7 +116,7 @@ function renderMeta(){
  const gpu=T.used==null?'GPU —':'GPU '+fmt(T.used/1024,1)+' / '+Math.round(T.total/1024)+' GB'
  $('meta').innerHTML=[['chip',model],['bolt',lat],['pc',gpu]].map(([i,v])=>'<span>'+icon(i)+'<span style="border:0;font-size:12px"></span></span>').join('')
  $('meta').querySelectorAll('span>span').forEach((el,i)=>el.textContent=[model,lat,gpu][i])
- document.querySelectorAll('.model').forEach(b=>{
+ document.querySelectorAll('.model:not(.language)').forEach(b=>{
   const key=b.dataset.model.split('-')[0]
   b.setAttribute('aria-pressed',!!T.model&&T.model.toLowerCase().includes(key))
  })
@@ -137,7 +141,7 @@ LD.handler=m=>{
  case 'state':{const n=keys.indexOf(m.state);if(n>=0){T.state=n;if(n<2){T.label='';T.plan=[]};refresh()};break}
  case 'plan':T.plan=m.steps||[];T.cur=m.current||0;T.label=T.plan[T.cur]||'';refresh();break
  case 'step':T.label=m.label||'';if(typeof m.index==='number')T.cur=m.index;refresh();break
- case 'status':T.model=m.model||T.model;T.latency=m.latency_ms;T.used=m.gpu_used_mb;T.total=m.gpu_total_mb;renderMeta();break
+ case 'status':T.model=m.model||T.model;if(m.language)T.language=m.language;T.latency=m.latency_ms;T.used=m.gpu_used_mb;T.total=m.gpu_total_mb;renderMeta();document.querySelectorAll('.language').forEach(b=>b.setAttribute('aria-pressed',b.dataset.language===T.language));break
  case 'lessons':showLessons(m.items||m.lessons||[]);break
  case 'ui_conn':T.connected=!!m.connected;refresh();break
  case 'ui_startup':$('startup').setAttribute('aria-checked',!!m.enabled);break
@@ -145,11 +149,12 @@ LD.handler=m=>{
 }
 $('stop').onclick=()=>LD.send({type:'stop'})
 $('pause').onclick=()=>LD.send({type:T.state===5?'resume':'pause'})
-document.querySelectorAll('.model').forEach(b=>b.onclick=()=>{
+document.querySelectorAll('.model:not(.language)').forEach(b=>b.onclick=()=>{
  LD.send({type:'set_model',name:b.dataset.model})
  T.model=b.dataset.model
  renderMeta()
 })
+document.querySelectorAll('.language').forEach(b=>b.onclick=()=>{T.language=b.dataset.language;document.querySelectorAll('.language').forEach(x=>x.setAttribute('aria-pressed',x===b));LD.send({type:'set_language',mode:T.language})})
 let lessonTimer
 function showLessons(items){
  clearTimeout(lessonTimer)
@@ -198,3 +203,5 @@ LD.close=()=>fly.classList.remove('open')
 renderMeta();refresh()
 </script>
 </html>
+
+

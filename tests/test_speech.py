@@ -62,13 +62,15 @@ def test_vad_ignores_weak_long_noise():
 
 
 @pytest.mark.parametrize(("text", "language", "silence_frames"), [
-    ("YouTube'u açıyor", "tr", 10),
-    ("Beni duyar mısın", "tr", 10),
-    ("Can you hear me", "en", 10),
-    ("Open Chrome", "en", 10),
-    ("Open Chrome.", "en", 10),
-    ("Open the", "en", 25),
-    ("YouTube'da bir", "tr", 25),
+    ("YouTube'u açıyor", "tr", 22),
+    ("Beni duyar mısın", "tr", 22),
+    ("Can you hear me", "en", 22),
+    ("Open Chrome", "en", 22),
+    ("Open Chrome.", "en", 22),
+    ("Open the", "en", 41),
+    ("Open the.", "en", 41),
+    ("YouTube'da bir", "tr", 41),
+    ("ChatGPT ara, web sitesine gir ve.", "tr", 41),
 ])
 def test_adaptive_endpoint(text, language, silence_frames):
     detector = UtteranceDetector(is_voice=lambda block: bool(block[0]))
@@ -184,7 +186,7 @@ def test_capture_continues_during_slow_asr(monkeypatch):
         mic.feed(0.25, 13)
         assert partial_started.wait(3)
         mic.feed(0.25, 27)
-        mic.feed(0, 26)
+        mic.feed(0, 42)
         mic.feed(0.125, 1)
         assert endpoint_ready.wait(3)
         finish_partial.set()
@@ -192,9 +194,9 @@ def test_capture_continues_during_slow_asr(monkeypatch):
 
         # End the marker blip, then capture the second utterance during final ASR.
         endpoint_ready.clear()
-        mic.feed(0, 26)
+        mic.feed(0, 42)
         mic.feed(0.5, 30)
-        mic.feed(0, 26)
+        mic.feed(0, 42)
         mic.feed(0.125, 1)
         assert endpoint_ready.wait(3)
         assert starts == [0, 0, 0, 0]

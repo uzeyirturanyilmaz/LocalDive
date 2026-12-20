@@ -89,3 +89,30 @@ def test_answer_uses_recent_history_and_temperature(creative, temperature):
 ])
 def test_covers(text, calls, expected):
     assert covers(text, calls) is expected
+
+
+def test_router_never_types_the_command_blind():
+    llm = SimpleNamespace(chat=lambda *a, **k: (json.dumps(dict(
+        intent="task", confidence=0.9, lang="tr", creative=False, needs_vision=False, task_text="Gizli sekme aç",
+        tool_calls=[{"name": "focus_window", "args": {"title": "Chrome"}},
+                    {"name": "type_text", "args": {"text": "Gizli sekme aç."}}])), {}))
+    decision = route("Gizli sekme aç.", llm, {})
+    assert [c["name"] for c in decision.tool_calls] == ["focus_window"]
+    assert decision.needs_vision
+
+
+def test_router_gets_context():
+    seen = {}
+
+    def chat(messages, **kwargs):
+        seen.update(json.loads(messages[1]["content"]))
+        return json.dumps(dict(intent="task", confidence=0.9, lang="tr", creative=False, needs_vision=True,
+                               task_text="x", tool_calls=[])), {}
+    route("Billie Eilish araması yap", SimpleNamespace(chat=chat),
+          {"foreground_app": "Spotify.exe", "previous_command": "Spotify aç"})
+    assert seen["foreground_app"] == "Spotify.exe" and seen["previous_command"] == "Spotify aç"
+
+
+@pytest.mark.parametrize("text", ["Billie Eilish araması yap.", "Billie Eilish aramasını yap"])
+def test_covers_noun_form_of_search(text):
+    assert covers(text, [{"name": "web_search", "args": {"query": "Billie Eilish", "site": "spotify"}}])

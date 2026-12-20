@@ -596,7 +596,11 @@ def test_tools_route_and_vision_fallback(tmp_path, ok, needs_vision):
             agent.run_tools.assert_not_called()
         else:
             agent.run_tools.assert_called_once_with(calls, "Open Notepad")
-        assert agent.runs == (["Start Notepad"] if needs_vision or not ok else [])
+        if needs_vision or not ok:
+            assert len(agent.runs) == 1 and agent.runs[0].startswith("Open Notepad")
+            assert "Start Notepad" in agent.runs[0]  # the router's reading is only a hint
+        else:
+            assert agent.runs == []
         record = json.loads(svc._metrics_path.read_text(encoding="utf-8"))
         assert record["intent"] == "task" and record["t_route_done"] <= record["t_first_action"] <= record["t_done"]
     finally:
@@ -611,7 +615,9 @@ def test_tools_that_cover_only_part_of_request_hand_over_to_vision(tmp_path):
                                                   task_text="Spotify'dan Ahmet Kaya çal"))
         agent.run_tools = Mock(return_value=SimpleNamespace(ok=True))
         svc.submit("Spotify'dan Ahmet Kaya çal")
-        assert wait(lambda: agent.runs == ["Spotify'dan Ahmet Kaya çal"])
+        assert wait(lambda: len(agent.runs) == 1)
+        assert agent.runs[0].startswith("Spotify'dan Ahmet Kaya çal")
+        assert "Already done before you started: Aç: Spotify" in agent.runs[0]
         agent.run_tools.assert_called_once()
     finally:
         svc.close()
@@ -654,5 +660,46 @@ def test_creative_task_uses_generated_draft_and_keeps_original_speech(tmp_path, 
         else:
             agent.run_tools.assert_called_once_with([{"name": "type_text", "args": {"text": draft}}], utterance)
             agent.run.assert_not_called()
+    finally:
+        svc.close()
+
+
+def test_wake_word_alone_during_run_stops_and_listens():
+    svc, agent = make("block")
+    try:
+        c = Client(svc)
+        svc.speech.on_final("Hey Local Dive, birinci", 1.0)
+        assert agent.started.wait(2)
+        svc.speech.on_partial("Hey Local Dive")
+        assert agent.stopped.wait(2)
+        assert c.pump(lambda m: m.get("state") == "dinliyor" and "uyguluyor" in c.states(), 3)
+        svc.speech.on_final("Spotify aç", 1.0)
+        assert wait(lambda: agent.runs == ["birinci", "Spotify aç"])
+    finally:
+        svc.close()
+
+
+def test_rest_of_sentence_after_a_pause_is_merged():
+    svc, agent = make("block")
+    try:
+        svc.speech.on_final("Hey Local Dive, ChatGPT ara, web sitesine gir.", 1.0)
+        assert agent.started.wait(2)
+        svc.speech.on_final("Ve merhaba mesajını gönder.", 0.0)
+        assert agent.stopped.wait(2)
+        assert wait(lambda: agent.runs == ["ChatGPT ara, web sitesine gir.",
+                                           "ChatGPT ara, web sitesine gir. Ve merhaba mesajını gönder."])
+    finally:
+        svc.close()
+
+
+def test_language_setting_switches_and_reports():
+    svc, _ = make()
+    try:
+        svc.handle_message({"type": "set_language", "mode": "en"})
+        assert svc.settings.languages == ("en",) and svc.status_msg()["language"] == "en"
+        svc.handle_message({"type": "set_language", "mode": "tr"})
+        assert svc.settings.languages == ("tr", "en") and svc.status_msg()["language"] == "tr"
+        svc.handle_message({"type": "set_language", "mode": "ru"})
+        assert svc.settings.languages == ("tr", "en")
     finally:
         svc.close()

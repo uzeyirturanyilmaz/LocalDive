@@ -93,6 +93,17 @@ FILLER = set("bir bu su o ve ile da de ta te icin lutfen bana beni misin musun m
              "the a an to on in at for please me my and now".split())
 
 
+NOUN_SUFFIX = re.compile(r"(?:masini|mesini|masina|mesine|masi|mesi|ma|me)$")
+
+
+def _is_action(word: str) -> bool:
+    """A verb, or its noun form ("araması", "aramasını", "açma")."""
+    if ACTION.fullmatch(word):
+        return True
+    stem = NOUN_SUFFIX.sub("", word)
+    return stem != word and bool(ACTION.fullmatch(stem))
+
+
 def covers(text: str, tool_calls: list[dict]) -> bool:
     """True when the tool calls carry every content word of the request, so running them finishes it.
 
@@ -112,7 +123,7 @@ def covers(text: str, tool_calls: list[dict]) -> bool:
             if "media" not in names:
                 return False
             continue
-        if len(word) < 3 or word in FILLER or ACTION.fullmatch(word):
+        if len(word) < 3 or word in FILLER or _is_action(word):
             continue
         if not any(word.startswith(a) or a.startswith(word) for a in arg_words):
             return False
@@ -145,10 +156,19 @@ def route(text: str, llm, context: dict) -> Route:
             "For a conversational creative request set creative=true. Use stop only for an "
             "explicit stop request for the assistant. 'İptal' only stops an ongoing task. "
             "For unclear requests use clarify and ask "
-            "one short question. Any reply must be short and in the user's language."
+            "one short question. Any reply must be short and in the user's language. "
+            "The text comes from speech recognition and may contain a misheard word (for example "
+            "'aromasi' for 'araması', 'search'): read it by meaning together with the foreground app and the "
+            "previous command, and write the intended request in task_text. Use creative only when the user "
+            "explicitly asks for new text to be written or composed. If the user is working in an app "
+            "(foreground_app or previous_command, for example Spotify) and asks to search or play something "
+            "without naming a place, do it in that app. Do not use type_text to type the user's command; "
+            "typing is left to the agent that sees the screen."
         )},
         {"role": "user", "content": json.dumps(
-            {"text": text, "foreground_title": context.get("foreground_title", ""), "tools": TOOL_SPECS},
+            {"text": text, "foreground_title": context.get("foreground_title", ""),
+             "foreground_app": context.get("foreground_app", ""),
+             "previous_command": context.get("previous_command", ""), "tools": TOOL_SPECS},
             ensure_ascii=False,
         )},
     ], schema=SCHEMA)
@@ -175,10 +195,17 @@ def route(text: str, llm, context: dict) -> Route:
         and isinstance(call.get("args"), dict) for call in calls
     )
     task = value.get("task_text")
+    creative = value.get("creative") is True
+    needs_vision = value.get("needs_vision") is not False or not valid_calls
+    if intent == "task" and valid_calls and not creative and any(c["name"] == "type_text" for c in calls):
+        # Typing chosen blind put the command itself into Chrome ("Gizli sekme aç.") and mixed text
+        # into ChatGPT; the vision agent types after it has seen where the field is.
+        calls = [c for c in calls if c["name"] != "type_text"]
+        needs_vision = True
     return Route(intent, reply, calls if intent == "task" and valid_calls else [],
-                 value.get("needs_vision") is not False or not valid_calls,
+                 needs_vision,
                  task.strip() if isinstance(task, str) and task.strip() else text,
-                 value.get("creative") is True, confidence, lang)
+                 creative, confidence, lang)
 
 
 def answer(llm, text: str, history: list[dict], creative: bool) -> str:
