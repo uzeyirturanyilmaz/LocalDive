@@ -1,4 +1,4 @@
-"""Speech: energy VAD + faster-whisper (GPU, fp16, tr/en) + wake-phrase splitting."""
+"""Streaming Silero endpointing and faster-whisper (GPU, fp16, tr/en)."""
 from __future__ import annotations
 
 import difflib
@@ -7,6 +7,7 @@ import queue
 import re
 import threading
 import time
+from collections import deque
 from typing import Callable
 
 import numpy as np
@@ -19,10 +20,11 @@ WAKE = ["localdive", "lokaldayv", "lokaldiv", "lokaldaiv", "localdiv"]
 PROMPT = "Hey LocalDive. YouTube, Gmail, Chrome, Google."
 MIN_VOICED_S = 0.6      # less voiced audio than this is a noise blip, not an utterance
 END_SILENCE_S = 0.8
+COMPLETE_SILENCE_S = 0.3
 MAX_UTT_S = 15.0
-PREROLL_BLOCKS = 6
-PARTIAL_EVERY_S = 0.7
-LEVEL_FACTOR = 4.0      # mean voiced RMS must exceed noise floor * this
+PREROLL_S = 0.3
+PARTIAL_EVERY_S = 0.4
+PARTIAL_WINDOW_S = 6
 
 
 def wake_split(text: str) -> tuple[bool, str]:
@@ -44,62 +46,180 @@ def wake_split(text: str) -> tuple[bool, str]:
     return False, text
 
 
-class UtteranceDetector:
-    """Feed fixed-size float32 blocks; returns a finished utterance (np.ndarray) or None."""
+class _SileroVAD:
+    def __init__(self):
+        from faster_whisper.vad import get_vad_model
 
-    def __init__(self, noise: float, sr: int = SR):
-        self.sr = sr
-        self.noise = noise
-        self.thr = max(noise * 3.0, 0.012)
+        self._session = get_vad_model().session
         self.reset()
 
     def reset(self) -> None:
-        self.buf: list[np.ndarray] = []
-        self.pre: list[np.ndarray] = []
-        self.started = False
-        self.silent = 0.0
-        self.voiced = 0.0
-        self.voiced_rms_sum = 0.0
-        self.voiced_blocks = 0
-        self.length = 0.0
+        self._h = np.zeros((1, 1, 128), dtype=np.float32)
+        self._c = np.zeros_like(self._h)
+        self._context = np.zeros(64, dtype=np.float32)
+
+    def __call__(self, block: np.ndarray) -> bool:
+        audio = np.concatenate((self._context, block))[None, :]
+        score, self._h, self._c = self._session.run(
+            None, {"input": audio, "h": self._h, "c": self._c}
+        )
+        self._context = block[-64:]
+        return score.item() >= 0.5
+
+
+class UtteranceDetector:
+    """Track an utterance against the sample clock and retain its pre-roll."""
+
+    def __init__(self, noise: float | None = None, sr: int = SR, *,
+                 is_voice: Callable[[np.ndarray], bool] | None = None):
+        self.sr = sr
+        self._noise = noise
+        self._is_voice = is_voice
+        if is_voice is None and noise is None:
+            self._is_voice = _SileroVAD()
+        self._pre_roll = int(PREROLL_S * sr)
+        self._pre_blocks = (self._pre_roll + BLOCK - 1) // BLOCK
+        capacity = self._pre_blocks + (int(MAX_UTT_S * sr) + BLOCK - 1) // BLOCK
+        self._ring: deque[np.ndarray] = deque(maxlen=capacity)
+        self.reset()
+
+    def reset(self) -> None:
+        self._ring.clear()
+        if isinstance(self._is_voice, _SileroVAD):
+            self._is_voice.reset()
+        self._finish()
+
+    def _finish(self) -> None:
+        self.speaking = False
+        self.length = self.silent = self.voiced = self._prefix = 0
+        self._rms_sum = 0.0
 
     @property
-    def speaking(self) -> bool:
-        return self.started
+    def samples(self) -> int:
+        return self._prefix + self.length
 
-    def audio_so_far(self) -> np.ndarray:
-        return np.concatenate(self.buf) if self.buf else np.zeros(0, np.float32)
+    def audio_so_far(self, limit: int | None = None) -> np.ndarray:
+        samples = self.samples
+        if limit is not None:
+            samples = min(samples, limit)
+        if not samples:
+            return np.empty(0, dtype=np.float32)
+        count = (samples + BLOCK - 1) // BLOCK
+        frames = list(self._ring)[-count:]
+        return np.concatenate(frames)[-samples:]
 
-    def feed(self, block: np.ndarray) -> np.ndarray | None:
-        rms = float(np.sqrt(np.mean(block ** 2)))
-        dur = len(block) / self.sr
-        loud = rms > self.thr
-        if not self.started:
-            self.pre = (self.pre + [block])[-PREROLL_BLOCKS:]
-            if loud:
-                self.started = True
-                self.buf = list(self.pre)
-                self.length = sum(len(b) for b in self.buf) / self.sr
-                self.voiced, self.voiced_rms_sum, self.voiced_blocks, self.silent = dur, rms, 1, 0.0
-            return None
-        self.buf.append(block)
-        self.length += dur
-        if loud:
-            self.silent = 0.0
-            self.voiced += dur
-            self.voiced_rms_sum += rms
-            self.voiced_blocks += 1
+    def feed(self, block: np.ndarray, complete: bool = False) -> np.ndarray | None:
+        rms = 0.0
+        if self._is_voice is None:
+            # Preserve the explicit noise-floor mode used by recorded-audio checks.
+            rms = float(np.sqrt(np.mean(block ** 2)))
+            voiced = rms > max(self._noise * 3.0, 0.012)
         else:
-            self.silent += dur
-        if self.silent > END_SILENCE_S or self.length > MAX_UTT_S:
-            trim = int(max(self.silent - 0.2, 0) * self.sr)  # keep only ~0.2 s of trailing silence
-            audio = np.concatenate(self.buf)
-            audio = audio[:len(audio) - trim] if trim else audio
-            mean_rms = self.voiced_rms_sum / max(self.voiced_blocks, 1)
-            ok = self.voiced >= MIN_VOICED_S and mean_rms >= self.noise * LEVEL_FACTOR
-            self.reset()
-            return audio if ok else None
-        return None
+            voiced = self._is_voice(block)
+
+        if not self.speaking and voiced:
+            self._prefix = min(self._pre_roll, len(self._ring) * BLOCK)
+            self.speaking = True
+        self._ring.append(block)
+        if not self.speaking:
+            return None
+
+        self.length += len(block)
+        if voiced:
+            self.silent = 0
+            self.voiced += len(block)
+            self._rms_sum += rms
+        else:
+            self.silent += len(block)
+        threshold = COMPLETE_SILENCE_S if complete else END_SILENCE_S
+        if self.silent < threshold * self.sr and self.length < MAX_UTT_S * self.sr:
+            return None
+
+        audio = None
+        if self.voiced >= MIN_VOICED_S * self.sr:
+            if self._is_voice is not None or self._rms_sum * BLOCK >= self._noise * 4 * self.voiced:
+                audio = self.audio_so_far()
+                trim = max(0, self.silent - int(0.2 * self.sr))
+                end = self._prefix + min(self.length - trim, int(MAX_UTT_S * self.sr))
+                audio = audio[:end]
+        self._finish()
+        return audio
+
+
+_TURKISH_END = re.compile(r"(?:ar|er|ır|ir|ur|ür|yor|dı|di|sın|sin|mı|mi|mu|mü|ın|in|un|ün)$")
+_ENGLISH_END = re.compile(
+    r"\b(?:please|thanks|now|today|tomorrow|yesterday|tonight|again|here|there|"
+    r"yes|no|okay|me|you|him|her|us|them|it|done|enough)$"
+)
+_ENGLISH_COMMAND = re.compile(
+    r"^(?:please\s+)?(?:open|close|show|find|search|play|pause|stop|start|go|turn|"
+    r"tell|write|type|read|click|press|select|switch|set|move|scroll)\b"
+)
+_ENGLISH_CONTINUATION = re.compile(
+    r"\b(?:a|an|the|my|your|this|that|and|or|then|with|for|of|to|in|on|at|"
+    r"by|from|about|into|as|if|when|because)$"
+)
+
+
+def _looks_complete(text: str, lang: str) -> bool:
+    text = text.rstrip().rstrip("\"'”’»)]}").rstrip()
+    if text.endswith((".", "!", "?", "…")):
+        return True
+    if lang == "tr":
+        words = text.translate(str.maketrans("Iİ", "ıi")).lower().split()
+        return bool(words and words[-1] not in {"bir", "her"} and _TURKISH_END.search(words[-1]))
+    text = text.lower()
+    return lang == "en" and bool(
+        _ENGLISH_END.search(text)
+        or (_ENGLISH_COMMAND.match(text) and " " in text
+            and not _ENGLISH_CONTINUATION.search(text) and text[-1].isalnum())
+    )
+
+
+def _word_key(word: str) -> str:
+    return word.casefold().strip(".,!?…:;\"'“”‘’")
+
+
+class _Partial:
+    def __init__(self, generation: int):
+        self.generation = generation
+        self.complete = False
+        self.stable: list[str] = []
+        self.previous: list[str] = []
+        self.offset = 0
+        self.displayed = ""
+
+    def update(self, text: str, lang: str, offset: int) -> str:
+        words = text.split()
+        self.complete = _looks_complete(text, lang)
+        start = len(self.stable)
+        if offset == self.offset:
+            # The window still has the same origin.
+            current = words[start:]
+        else:
+            # A rolling window can start inside the committed text.
+            stable_keys = [_word_key(word) for word in self.stable]
+            keys = [_word_key(word) for word in words]
+            overlap = next((n for n in range(min(start, len(words)), 0, -1)
+                            if stable_keys[-n:] == keys[:n]), 0)
+            current = words[overlap:]
+        for previous, word in zip(self.previous, current):
+            if _word_key(previous) != _word_key(word):
+                break
+            self.stable.append(word)
+        self.previous = current[len(self.stable) - start:]
+        self.offset = offset
+        return " ".join(self.stable + self.previous)
+
+
+class _Stream:
+    def __init__(self):
+        self.audio = queue.SimpleQueue()
+        self.ready = threading.Condition()
+        self.active: _Partial | None = None
+        self.partial: tuple[_Partial, np.ndarray, int] | None = None
+        self.finals: deque[tuple[_Partial, np.ndarray]] = deque()
+        self.closed = False
 
 
 def _add_cuda_dlls() -> None:
@@ -113,26 +233,29 @@ def _add_cuda_dlls() -> None:
 
 class Speech:
     def __init__(self, settings: Settings, on_partial: Callable[[str], None],
-                 on_final: Callable[[str, float], None], on_level: Callable[[float], None]):
+                 on_final: Callable[[str, float], None], on_level: Callable[[float], None],
+                 *, on_speech_start: Callable[[], None] | None = None):
         self.settings = settings
         self.on_partial, self.on_final, self.on_level = on_partial, on_final, on_level
+        self.on_speech_start = on_speech_start
         self._model = None
         self._model_lock = threading.Lock()
-        self._muted = False
-        self._running = False
-        self._q: queue.Queue = queue.Queue()
+        self._mute_state = (False, 0)
         self._stream = None
+        self._pipeline: _Stream | None = None
         self._thread: threading.Thread | None = None
+        self._worker: threading.Thread | None = None
 
     # ---- model
     def load(self) -> None:
-        if self._model is not None:
-            return
-        _add_cuda_dlls()
-        from faster_whisper import WhisperModel
-        m = WhisperModel(str(ROOT / "models" / "whisper-large-v3-turbo"), device="cuda", compute_type="float16")
-        m.transcribe(np.zeros(SR, dtype=np.float32), language="tr")  # warm-up
-        self._model = m
+        with self._model_lock:
+            if self._model is not None:
+                return
+            _add_cuda_dlls()
+            from faster_whisper import WhisperModel
+            m = WhisperModel(str(ROOT / "models" / "whisper-large-v3-turbo"), device="cuda", compute_type="float16")
+            m.transcribe(np.zeros(SR, dtype=np.float32), language="tr")  # warm-up
+            self._model = m
 
     def _run(self, audio: np.ndarray, language: str | None, beam: int, vad: bool):
         segs, info = self._model.transcribe(audio, language=language, beam_size=beam, vad_filter=vad,
@@ -149,88 +272,157 @@ class Speech:
                 text, lang = self._run(audio, allowed[0], 5, True)
         return text, lang
 
-    def _quick(self, audio: np.ndarray) -> str:
+    def _quick(self, audio: np.ndarray) -> tuple[str, str]:
         with self._model_lock:
             return self._run(audio, self.settings.languages[0] if len(self.settings.languages) == 1 else None,
-                             1, False)[0]
+                             1, False)
 
     # ---- mic loop
     def mute(self, flag: bool) -> None:
-        self._muted = flag
+        muted, generation = self._mute_state
+        if flag != muted:
+            self._mute_state = (flag, generation + 1)
 
     def start(self) -> None:
-        if self._running:
+        if self._pipeline is not None:
             return
         import sounddevice as sd
         self.load()
-        self._running = True
+        detector = UtteranceDetector()
+        pipeline = _Stream()
+
+        def capture(data, frames, timing, status):
+            muted, generation = self._mute_state
+            if not muted:
+                pipeline.audio.put((generation, data[:, 0].copy()))
+
         self._stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=BLOCK,
-                                      callback=lambda d, f, t, s: self._q.put(d[:, 0].copy()))
-        self._stream.start()
-        self._thread = threading.Thread(target=self._loop, daemon=True, name="speech")
-        self._thread.start()
+                                      callback=capture)
+        self._pipeline = pipeline
+        try:
+            self._stream.start()
+            self._thread = threading.Thread(target=self._loop, args=(pipeline, detector),
+                                            daemon=True, name="speech-endpoint")
+            self._worker = threading.Thread(target=self._asr_loop, args=(pipeline,),
+                                            daemon=True, name="speech-asr")
+            self._worker.start()
+            self._thread.start()
+        except Exception:
+            self.stop()
+            raise
 
     def stop(self) -> None:
-        self._running = False
+        pipeline = self._pipeline
+        if pipeline is not None:
+            with pipeline.ready:
+                pipeline.closed = True
+                pipeline.active = pipeline.partial = None
+                pipeline.finals.clear()
+                pipeline.ready.notify()
+            pipeline.audio.put(None)
         if self._stream is not None:
             try:
-                self._stream.stop(); self._stream.close()
+                self._stream.stop()
+            except Exception:
+                pass
+            try:
+                self._stream.close()
             except Exception:
                 pass
             self._stream = None
-        if self._thread is not None:
-            self._thread.join(timeout=5)
-            self._thread = None
+        for thread in (self._thread, self._worker):
+            if thread is not None and thread is not threading.current_thread() and thread.ident is not None:
+                thread.join(timeout=5)
+        self._thread = self._worker = self._pipeline = None
 
-    def _get(self):
-        while self._running:
+    @staticmethod
+    def _emit(callback, *args) -> None:
+        if callback is not None:
             try:
-                return self._q.get(timeout=0.2)
-            except queue.Empty:
-                continue
-        return None
-
-    def _loop(self) -> None:
-        blocks = []
-        while self._running and len(blocks) < SR // BLOCK:  # ~1 s noise measurement
-            b = self._get()
-            if b is None:
-                return
-            blocks.append(b)
-        noise = float(np.sqrt(np.mean(np.concatenate(blocks) ** 2)))
-        det = UtteranceDetector(noise)
-        last_partial, last_text = 0.0, ""
-        while self._running:
-            b = self._get()
-            if b is None:
-                break
-            if self._muted:
-                det.reset()
-                continue
-            try:
-                self.on_level(float(np.sqrt(np.mean(b ** 2))))
+                callback(*args)
             except Exception:
                 pass
-            was = det.speaking
-            utt = det.feed(b)
-            if det.speaking and not was:
-                last_partial, last_text = time.time(), ""
-            if det.speaking and time.time() - last_partial >= PARTIAL_EVERY_S:
-                last_partial = time.time()
-                try:
-                    t = self._quick(det.audio_so_far())
-                    if t and t != last_text:
-                        last_text = t
-                        self.on_partial(t)
-                except Exception:
-                    pass
-            if utt is not None:
-                try:
-                    text, _lang = self.transcribe(utt)
-                    if text:
-                        self.on_final(text, len(utt) / SR)
-                except Exception:
-                    pass
-                while not self._q.empty():
-                    try: self._q.get_nowait()
-                    except queue.Empty: break
+
+    def _loop(self, pipeline: _Stream, detector: UtteranceDetector) -> None:
+        generation = -1
+        active = None
+        interval = int(PARTIAL_EVERY_S * SR)
+        window = PARTIAL_WINDOW_S * SR
+        next_partial = interval
+        while not pipeline.closed:
+            frame = pipeline.audio.get()
+            if frame is None or pipeline.closed:
+                return
+            epoch, block = frame
+            if self._mute_state != (False, epoch):
+                continue
+            if generation != epoch:
+                generation = epoch
+                detector.reset()
+                active = None
+
+            audio = detector.feed(block, active is not None and active.complete)
+            started = detector.speaking and active is None
+            with pipeline.ready:
+                if pipeline.closed:
+                    return
+                if started:
+                    active = _Partial(epoch)
+                    next_partial = interval
+                if not detector.speaking:
+                    if audio is not None and active is not None:
+                        pipeline.finals.append((active, audio))
+                    active = None
+                pipeline.active = active
+                if pipeline.partial is not None and pipeline.partial[0] is not active:
+                    pipeline.partial = None
+                if active is not None and detector.length >= next_partial:
+                    samples = detector.audio_so_far(window)
+                    # Relative movement of the window from its first sample.
+                    offset = max(0, detector.samples - window)
+                    pipeline.partial = (active, samples, offset)
+                    next_partial += interval
+                if pipeline.finals or pipeline.partial is not None:
+                    pipeline.ready.notify()
+            if started:
+                self._emit(self.on_speech_start)
+            self._emit(self.on_level, float(np.sqrt(np.mean(block ** 2))))
+
+    def _asr_loop(self, pipeline: _Stream) -> None:
+        last_emit = float("-inf")
+        while True:
+            with pipeline.ready:
+                pipeline.ready.wait_for(lambda: pipeline.closed or pipeline.finals or pipeline.partial)
+                if pipeline.closed:
+                    return
+                final = bool(pipeline.finals)
+                if final:
+                    active, audio = pipeline.finals.popleft()
+                else:
+                    active, audio, offset = pipeline.partial
+                    pipeline.partial = None
+
+            if self._mute_state != (False, active.generation):
+                continue
+            try:
+                if final:
+                    text, _ = self.transcribe(audio)
+                else:
+                    text, lang = self._quick(audio)
+            except Exception:
+                continue
+            if pipeline.closed or self._mute_state != (False, active.generation):
+                continue
+            if final:
+                if text:
+                    self._emit(self.on_final, text, len(audio) / SR)
+            else:
+                with pipeline.ready:
+                    if pipeline.closed or pipeline.active is not active:
+                        continue
+                    display = active.update(text, lang, offset)
+                now = time.monotonic()
+                if display and display != active.displayed and now - last_emit >= PARTIAL_EVERY_S:
+                    active.displayed = display
+                    last_emit = now
+                    self._emit(self.on_partial, display)

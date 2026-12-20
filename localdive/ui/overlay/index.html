@@ -18,6 +18,7 @@ svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;strok
 #skin{position:absolute;inset:0;z-index:-1;border-radius:inherit;transform-origin:top left;background:linear-gradient(110deg,#202732f7,#10151df7);backdrop-filter:blur(25px);box-shadow:0 12px 38px #07142140,0 2px 7px #06152544,inset 0 0 0 1px #ffffff26}
 #head{height:54px;padding:0 10px 0 18px;gap:11px;white-space:nowrap;touch-action:none;cursor:default}
 #status{font-weight:600;font-size:16px;text-align:left;padding:0;height:100%;color:var(--accent);overflow:hidden;text-overflow:ellipsis}
+#intent{font-size:11px;color:#b9c5d2;border:1px solid #ffffff26;border-radius:10px;padding:3px 7px;max-width:110px;overflow:hidden;text-overflow:ellipsis}
 #brand{font-weight:650;letter-spacing:-.4px;border-right:1px solid #ffffff33;padding-right:13px;color:#f2f6fa}
 #level{color:var(--accent);height:24px;gap:3px}
 #level i{width:3px;height:var(--h);border-radius:3px;background:currentColor}
@@ -33,6 +34,7 @@ svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;strok
 .mini #brand,.mini #fold,.mini #body{display:none}
 .mini #status{color:white;font-size:15px}
 #body{padding:0 18px 17px;transform-origin:top}
+#reply{margin:2px 0 13px;max-height:144px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;line-height:22px;scrollbar-width:thin}
 #quote{align-items:flex-start;font-weight:500;font-size:17px;line-height:24px;margin:2px 0 13px}
 #quote svg{color:var(--accent);margin-top:4px}
 #quote span{overflow-wrap:anywhere}
@@ -57,24 +59,24 @@ input::placeholder{color:#b2bdc9}
 #resume{font-size:14px;padding:6px 11px}
 #ask .row{margin-top:10px}
 #askText{margin-top:8px;background:#0b10186b;border:1px solid #ffffff1c;border-radius:8px;padding:8px 10px;font-size:14px;line-height:20px;color:#e6edf5;max-height:96px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;scrollbar-width:thin}
-#island[data-state="1"] #status{white-space:normal;line-height:20px;height:auto;overflow-wrap:anywhere}
-#island[data-state="1"] #head{height:auto;min-height:54px;padding-block:10px}
-#island.mini[data-state="1"] #head{min-height:42px}
+#island:not(.mini)[data-state="1"] #status{white-space:normal;line-height:20px;height:auto;overflow-wrap:anywhere}
+#island:not(.mini)[data-state="1"] #head{height:auto;min-height:54px;padding-block:10px}
 #head,#body{position:relative}
 #time{color:#becbd6}
 button{transition:transform .25s cubic-bezier(.32,.72,0,1),opacity .25s}
 button:active{transform:scale(.97)}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
-<main id="island" aria-label="LocalDive">
+<main id="island" class="mini" aria-label="LocalDive">
 <div id="skin"></div>
 <div id="head" class="row">
-<div id="level" class="row" aria-hidden="true"></div><span id="brand">LocalDive</span>
+<div id="level" class="row" aria-hidden="true"></div><span id="intent" hidden></span><span id="brand">LocalDive</span>
 <button id="status" class="fill" aria-live="polite" aria-controls="body"></button>
 <button id="resume">Devam et</button><button id="fold" title="Küçült"></button>
 </div>
 <div id="body">
 <div id="quote" class="row"></div>
+<div id="reply" tabindex="0" aria-label="Yanıt" aria-live="polite" hidden></div>
 <details id="plan"><summary class="row"><span id="count"></span><span class="fill" id="action"></span><span id="chev"></span></summary><div id="progress"></div><ol id="steps"></ol></details>
 <div id="ask" hidden><strong id="askLabel"></strong><div id="askText" hidden></div>
 <div class="row"><span class="fill" id="time"></span><button id="no">İptal</button><button id="yes">Onayla</button></div></div>
@@ -98,9 +100,9 @@ const icon=name=>svg('<path d="'+paths[name]+'"/>')
 const keys=['bosta','dinliyor','dusunuyor','uyguluyor','onay','duraklatildi','gizli']
 const names=['Boşta','Dinliyor','Düşünüyor','Uyguluyor','Onay bekliyor','Duraklatıldı','Gizli']
 const CFG={idle:10000,mini:4000}
-const S={state:undefined,prior:3,command:'',transcript:'',plan:[],current:0,action:'',confirm:null,connected:true,note:'',noteT:0,hidden:false}
+const S={state:undefined,prior:3,command:'',transcript:'',reply:'',intent:'',plan:[],current:0,action:'',confirm:null,connected:true,note:'',noteT:0,hidden:false}
 const bar=$('island'),input=$('input'),head=$('head')
-let collapsed=false,timer,interval,asleep=false
+let collapsed=true,expandedByUser=false,miniTimer,idleTimer,interval,asleep=false
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
 $('fold').innerHTML=icon('up');$('chev').innerHTML=icon('down');$('submit').innerHTML=icon('send')
 
@@ -140,12 +142,20 @@ function sleep(value){
  motion(bar,[{translate:getComputedStyle(bar).translate},{translate:'0px '+end}],420)
  bar.style.translate='0px '+end
 }
-function schedule(){
- clearTimeout(timer)
- if((S.state===0||S.hidden)&&!input.value&&document.activeElement!==input&&!asleep)
-  timer=setTimeout(()=>sleep(true),S.hidden?0:CFG.idle)
- if(!collapsed&&[1,3].includes(S.state)&&document.activeElement!==input)
-  timer=setTimeout(()=>size(true),CFG.mini)
+function scheduleIdle(){
+ clearTimeout(idleTimer)
+ if(S.state===0&&!asleep)idleTimer=setTimeout(()=>sleep(true),CFG.idle)
+}
+function expand(value){
+ clearTimeout(miniTimer)
+ const changed=expandedByUser!==value
+ expandedByUser=value
+ if(changed)size()
+ if(value)miniTimer=setTimeout(()=>expand(false),CFG.mini)
+}
+function interact(){
+ if(expandedByUser)expand(true)
+ scheduleIdle()
 }
 function stepLine(){
  const n=S.plan.length
@@ -153,21 +163,27 @@ function stepLine(){
 }
 function updateStatus(){
  const live=S.state===1&&S.transcript
- bar.style.setProperty('--small',[148,live?516:176,190,236,516,294,148][S.state]+'px')
- $('status').textContent=live?S.transcript:(collapsed&&S.state===3&&S.action?stepLine():names[S.state])
+ const showReply=S.reply&&S.state!==4
+ bar.style.setProperty('--small',(showReply||live?420:[148,176,190,236,516,294,148,190][S.state]+(S.intent?100:0))+'px')
+ $('intent').hidden=!S.intent
+ $('intent').textContent=S.intent
+ $('intent').title=S.intent
+ $('status').textContent=collapsed&&showReply?S.reply:live?S.transcript:
+  collapsed&&S.state===3&&S.action?stepLine():names[S.state]
+ $('reply').hidden=!showReply
+ if($('reply').textContent!==S.reply)$('reply').textContent=S.reply
 }
-function size(small,before){
- const mini=S.state!==4&&small
+function size(before){
+ const mini=S.state!==4&&!expandedByUser
  if(!before&&mini!==collapsed)fadePrevious()
  before??=$('skin').getBoundingClientRect()
- sleep(S.hidden)
+ if(mini&&!collapsed&&$('body').contains(document.activeElement))$('status').focus()
  collapsed=mini
  bar.classList.toggle('mini',collapsed)
  updateStatus()
  $('status').setAttribute('aria-expanded',!collapsed)
  $('fold').hidden=S.state===4
  morph(before)
- schedule()
 }
 function quoteText(){
  if(S.note)return S.note
@@ -179,9 +195,9 @@ function refresh(){
  const n=S.state
  $('quote').innerHTML=icon(S.note&&S.noteErr?'alert':n===0?'mic':S.command?'doc':'mic')+'<span></span>'
  $('quote').lastChild.textContent=quoteText()
- $('quote').hidden=n===1
+ $('quote').hidden=n===1||(!!S.reply&&n!==4&&!S.note)
  const total=S.plan.length,cur=Math.min(S.current,Math.max(total-1,0))
- $('plan').hidden=!total||n<2||n===6
+ $('plan').hidden=!total||n<2||n>=6
  $('count').textContent=total?(cur+1)+' / '+total:''
  $('action').textContent=S.action||S.plan[cur]||''
  $('steps').innerHTML=''
@@ -207,7 +223,7 @@ function setNote(text,err){
  clearTimeout(S.noteT)
  S.note=text;S.noteErr=!!err
  if(text)S.noteT=setTimeout(()=>{S.note='';update()},6000)
- if(S.state!==undefined){if(text&&!S.hidden)sleep(false);update()}
+ if(S.state!==undefined){if(text&&!S.hidden){sleep(false);scheduleIdle()}update()}
 }
 function startCountdown(sec){
  clearInterval(interval)
@@ -228,7 +244,10 @@ function render(n){
  else if(n!==5)S.prior=3
  S.state=n
  S.hidden=n===6
- if(n===1)S.transcript=''
+ if(n===1){
+  S.transcript='';S.intent='';S.reply='';S.plan=[];S.current=0;S.action=''
+ }
+ if(S.hidden){clearTimeout(miniTimer);expandedByUser=false}
  if(n!==4){clearInterval(interval);S.confirm=null}
  bar.dataset.state=n
  bar.style.setProperty('--accent',n===4?'#ffce83':n===5?'#c7d3e5':'#64f1d2')
@@ -237,7 +256,9 @@ function render(n){
  $('level').innerHTML=n===3?svg('<circle cx="12" cy="12" r="9" stroke="#ffffff38" stroke-width="3"/><circle cx="12" cy="12" r="9" stroke-width="3" stroke-dasharray="32 60" transform="rotate(-90 12 12)"/><circle cx="12" cy="12" r="2" fill="currentColor"/>'):n===5?icon('pause'):n===4?icon('clock'):n===2?'<span class="spinner" style="display:flex">'+icon('reload')+'</span>':[8,17,23,13,19,8].map((h,i)=>'<i style="--h:'+h+'px;--d:-'+(i*.37)+'s"></i>').join('')
  $('plan').open=false
  refresh()
- size(n===5,before)
+ sleep(S.hidden)
+ size(before)
+ scheduleIdle()
  reveal($('status'))
  if(!collapsed)reveal($('body'))
 }
@@ -252,7 +273,7 @@ function answer(ok){
 $('yes').onclick=()=>answer(true)
 $('no').onclick=()=>answer(false)
 $('resume').onclick=()=>LD.send({type:'resume'})
-$('fold').onclick=()=>size(true)
+$('fold').onclick=()=>expand(false)
 $('command').onsubmit=e=>{
  e.preventDefault()
  const text=input.value.trim()
@@ -260,24 +281,34 @@ $('command').onsubmit=e=>{
  if(!S.connected){setNote('Servise bağlanılamadı, komut gönderilmedi.',true);return}
  input.value='';input.blur()
  S.command=text
+ S.intent='';S.reply=''
+ update()
  LD.send({type:'command',text})
 }
-bar.onpointerenter=()=>{if(collapsed&&!asleep)size(false)}
-bar.onpointermove=schedule
-bar.onpointerleave=schedule
-bar.onpointerdown=schedule
+bar.onclick=interact
+bar.onwheel=interact
 $('plan').querySelector('summary').onclick=e=>{
  e.preventDefault()
  const before=$('skin').getBoundingClientRect()
  $('plan').open=!$('plan').open
  morph(before)
- schedule()
 }
-input.onfocus=()=>clearTimeout(timer)
-input.oninput=schedule
-input.onblur=schedule
-bar.onkeydown=schedule
-head.onclick=e=>{if(!e.target.closest('#fold,#resume'))size(false)}
+input.oninput=()=>{expand(true);scheduleIdle()}
+bar.onkeydown=e=>{
+ if(!asleep&&collapsed&&e.target===$('status')&&e.key.length===1&&e.key!==' '&&!(e.ctrlKey||e.metaKey||e.altKey)){
+  e.preventDefault()
+  expand(true)
+  input.focus()
+  input.setRangeText(e.key,input.selectionStart,input.selectionEnd,'end')
+ }
+ interact()
+}
+head.onclick=e=>{
+ if(!asleep&&S.state!==4&&!e.target.closest('#fold,#resume')){
+  expand(true)
+  input.focus()
+ }
+}
 
 // ---- service -> UI messages (protocol of localdive/protocol.py) ----
 LD.handler=m=>{
@@ -286,6 +317,11 @@ LD.handler=m=>{
   const n=keys.indexOf(m.state)
   if(n>=0)render(n)
   break}
+ case 'intent':
+  S.intent=m.label||''
+  S.reply=''
+  update();break
+ case 'reply':S.reply=m.text||'';update();break
  case 'transcript':{
   const rect=$('skin').getBoundingClientRect()
   S.transcript=m.text||''
@@ -317,6 +353,7 @@ LD.handler=m=>{
  case 'ui_config':
   if(m.idle_hide_s)CFG.idle=m.idle_hide_s*1000
   if(m.auto_mini_s)CFG.mini=m.auto_mini_s*1000
+  scheduleIdle()
   break
  }
 }

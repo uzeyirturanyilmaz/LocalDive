@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
+from localdive import tools
 from localdive.agent import executor, uia
 from localdive.agent.loop import REPEATED, STOPPED, Agent
 from localdive.agent.types import Action
@@ -91,10 +92,11 @@ def test_reflection_nudge_instead_of_block():
     click = act("click", x=500, y=500, target="Ara")
     script = [click, click, click, act("hotkey", keys=["win"]), act("done"), act("click", x=100, y=100), act("done")]
     agent, sink, calls = make(script)
-    res = agent.run("a ve b yap", "a ve b yap")
+    command = "a aç ve b yap"
+    res = agent.run(command, command)
     assert res.ok and res.reason == "Tamamlandı: Tamamlandığı görünüyor"
     assert [messages[0]["content"][-1]["text"].split(". Look")[0] for messages in agent.llm.verifications] == [
-        "Task: a", "Task: a ve b yap"]
+        "Task: a", f"Task: {command}"]
     assert [a.kind for a, _ in calls] == ["click", "click", "click", "hotkey", "click"]
     assert all(r.status == "executed" for r in res.steps)
     assert "REFLECT" not in prompt(agent, 2)
@@ -177,7 +179,7 @@ def test_replan_emits_plan():
     plan = ["Başlat'ta ara", "Not Defteri'ni aç"]
     agent, sink, calls = make([act("done"), act("replan", plan=plan), act("hotkey", keys=["win"]),
                                act("done"), act("done")])
-    result = agent.run("Not Defteri'ni aç")
+    result = agent.run("Başlat'ı aç ve Not Defteri'ni bul")
     assert result.ok and result.plan == plan and len(calls) == 1
     assert [(p["steps"], p["current"]) for t, p in sink.events if t == "plan"] == [
         (["a", "b"], 0), (["a", "b"], 1), (plan, 0), (plan, 1)]
@@ -303,7 +305,7 @@ def test_unverified_subgoal_stays_current_and_counts_toward_step_limit():
     agent, sink, _ = make([act("done"), act("done")])
     agent.settings.max_steps = 2
     agent.llm.verification_results = [(False, "Eksik"), ("true", "Geçersiz yanıt")]
-    result = agent.run("a ve b yap")
+    result = agent.run("a aç ve b yap")
     assert not result.ok and result.reason == "Adım sınırı aşıldı"
     assert [r.subgoal for r in result.steps] == [0, 0]
     assert [p["current"] for t, p in sink.events if t == "plan"] == [0]
@@ -388,3 +390,82 @@ def test_executor_replaces_search_or_url_and_submits(monkeypatch, target, text):
                          for flags in (executor.KEY_UNICODE, executor.KEY_UNICODE | executor.KEY_UP)]
     assert log[-2:] == [(0x0D, 0, 0), (0x0D, 0, executor.KEY_UP)]
     assert executor.injecting_until == 10.3
+
+
+def test_single_command_skips_planner(monkeypatch):
+    from localdive.agent import planner
+
+    monkeypatch.setattr(planner, "plan", lambda *_: pytest.fail("single goal called the planner"))
+    agent, sink, _ = make([act("done")])
+    command = "Not Defteri'ni aç"
+    assert agent.run(command).plan == [command]
+    assert sink.events[0] == ("plan", {"steps": [command], "current": 0})
+
+
+@pytest.mark.parametrize("outcome", ["ok", "failed", "stopped"])
+def test_run_tools_sequence_and_early_exit(monkeypatch, outcome):
+    agent, sink, _ = make([])
+    seen = []
+
+    def run_tool(name, args, ctx):
+        seen.append((name, ctx.said_text))
+        if name == "open_app" and outcome == "stopped":
+            agent.stop()
+        if name == "open_app" and outcome == "failed":
+            return tools.ToolResult(False, "Pencere bulunamadı.")
+        return tools.ToolResult(True, "Tamamlandı")
+
+    monkeypatch.setattr(tools, "run_tool", run_tool)
+    result = agent.run_tools([{"name": "open_app", "args": {"name": "Not Defteri"}},
+                              {"name": "type_text", "args": {"text": "merhaba"}}], "merhaba yaz")
+    steps = [p["label"] for t, p in sink.events if t == "step"]
+    assert steps[0] == "Aç: Not Defteri" and seen[0] == ("open_app", "merhaba yaz")
+    if outcome == "ok":
+        assert result.ok and steps[1:] == ["Yaz: merhaba"] and len(seen) == 2
+    else:
+        assert not result.ok and len(steps) == len(seen) == 1
+        assert result.reason == (STOPPED if outcome == "stopped" else "Pencere bulunamadı.")
+    assert len(result.steps) == len(steps)
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_run_tools_generated_text_uses_confirmation(monkeypatch, approved):
+    from localdive.tools import keyboard
+
+    agent, sink, _ = make([])
+    events = sink.emit
+
+    def emit(event_type, **payload):
+        events(event_type, **payload)
+        if event_type == "confirm":
+            agent.answer_confirm(payload["id"], approved)
+
+    sink.emit = emit
+    written = []
+    monkeypatch.setattr(tools, "_focused_id", lambda: (1,))
+    monkeypatch.setattr(keyboard, "type_text",
+                        lambda text, _: (written.append(text) is None, "Metin yazıldı.", {"verified": True}))
+    result = agent.run_tools([{"name": "type_text", "args": {"text": "Oluşturulan metin"}}], "Bir şey yaz")
+    assert result.ok is approved
+    assert written == (["Oluşturulan metin"] if approved else [])
+    confirm, = [p for t, p in sink.events if t == "confirm"]
+    assert confirm["kind"] == "text" and confirm["text"] == "Oluşturulan metin"
+
+
+@pytest.mark.parametrize("tool_ok", [False, True])
+def test_vision_dispatches_tools_and_reports_result(monkeypatch, tool_ok):
+    seen = []
+
+    def run_tool(name, args, ctx):
+        seen.append((name, args, ctx.said_text))
+        return tools.ToolResult(tool_ok, "Araç sonucu")
+
+    monkeypatch.setattr(tools, "run_tool", run_tool)
+    tool_call = {"name": "open_app", "args": {"name": "Not Defteri"}}
+    agent, sink, clicks = make([act("tool", text=json.dumps(tool_call)), act("done")])
+    result = agent.run("Not Defteri'ni aç")
+    assert result.ok and not clicks
+    assert seen == [("open_app", tool_call["args"], "Not Defteri'ni aç")]
+    assert result.steps[0].reason == "Araç sonucu" and "Araç sonucu" in prompt(agent, 2)
+    assert "wait_for_window" in agent.llm.messages[0][0]["content"]
+    assert [p["label"] for t, p in sink.events if t == "step"] == ["Aç: Not Defteri"]

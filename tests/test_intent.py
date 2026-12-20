@@ -1,0 +1,78 @@
+import json
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from localdive.intent import answer, route
+
+
+@pytest.mark.parametrize(("text", "expected", "lang"), [
+    ("Can you hear me?", "chat", "en"),
+    ("ARE YOU THERE?", "chat", "en"),
+    ("Hello!", "chat", "en"),
+    ("Thanks.", "chat", "en"),
+    ("Duyuyor musun?", "chat", "tr"),
+    ("ORADA MISIN?", "chat", "tr"),
+    ("TEŞEKKÜRLER!", "chat", "tr"),
+    ("Nasılsın?", "chat", "tr"),
+    ("DURDUR.", "stop", "tr"),
+    ("Stop!", "stop", "en"),
+    ("İPTAL!", "stop", "tr"),
+    ("Kuantum nedir", "question", "tr"),
+    ("Turing kimdir?", "question", "tr"),
+    ("Toplantı ne zaman", "question", "tr"),
+    ("What is lightning", "question", "en"),
+    ("How far away is Mars", "question", "en"),
+    ("Is it raining?", "question", "en"),
+])
+def test_rules(text, expected, lang):
+    llm = Mock()
+    result = route(text, llm, {"task_running": True})
+    assert (result.intent, result.lang) == (expected, lang)
+    assert result.tool_calls == []
+    assert bool(result.reply) == (expected == "chat")
+    llm.chat.assert_not_called()
+
+
+def test_tool_route_and_context(monkeypatch):
+    tools = [{"name": "open_app", "description": "Open an app", "args": {"type": "object"}}]
+    monkeypatch.setitem(sys.modules, "localdive.tools", SimpleNamespace(TOOL_SPECS=tools))
+    calls = [{"name": "open_app", "args": {"name": "Notepad"}}]
+    llm = Mock()
+    llm.chat.return_value = (json.dumps({
+        "intent": "task", "tool_calls": calls, "needs_vision": False, "task_text": "Open Notepad",
+        "creative": False, "confidence": 0.98, "lang": "en",
+    }), {})
+    decision = route("Could you open Notepad?", llm, {"foreground_title": "Desktop"})
+    assert decision.tool_calls == calls
+    assert decision.intent == "task" and not decision.needs_vision
+    llm.chat.assert_called_once()
+    messages, = llm.chat.call_args.args
+    assert all(isinstance(m["content"], str) for m in messages)
+    assert json.loads(messages[-1]["content"])["foreground_title"] == "Desktop"
+    assert json.loads(messages[-1]["content"])["tools"] == tools
+    assert "tool_calls" in llm.chat.call_args.kwargs["schema"]["required"]
+
+
+@pytest.mark.parametrize("raw", ['{"intent":"task","confidence":0.3,"lang":"tr"}', "invalid", "[]"])
+def test_unreliable_route_clarifies(raw):
+    llm = Mock()
+    llm.chat.return_value = raw, {}
+    result = route("Bir şey yap", llm, {})
+    assert result.intent == "clarify"
+    assert result.reply == "Ne yapmamı istersin?"
+    assert not result.tool_calls
+
+
+@pytest.mark.parametrize(("creative", "temperature"), [(True, 0.7), (False, 0.3)])
+def test_answer_uses_recent_history_and_temperature(creative, temperature):
+    llm = Mock()
+    llm.chat.return_value = " A short answer. ", {}
+    history = [{"role": role, "content": str(i)} for i in range(8) for role in ("user", "assistant")]
+    assert answer(llm, "Tell me more", history, creative) == "A short answer."
+    messages, = llm.chat.call_args.args
+    assert messages[1:-1] == history[-12:]
+    assert messages[-1] == {"role": "user", "content": "Tell me more"}
+    assert llm.chat.call_args.kwargs["temperature"] == temperature

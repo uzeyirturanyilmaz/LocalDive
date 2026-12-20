@@ -1,8 +1,9 @@
-"""LocalDive service: LLM + Speech + Agent + WebSocket server (ws://127.0.0.1:ws_port)."""
+﻿"""LocalDive service: LLM + Speech + Agent + WebSocket server (ws://127.0.0.1:ws_port)."""
 from __future__ import annotations
 
 import asyncio
 import collections
+import json
 import logging
 import re
 import subprocess
@@ -10,11 +11,13 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Callable
 
 from . import protocol as P
 from .agent import executor
 from .config import ROOT, Settings, load_settings, save_settings
+from .intent import Route, answer, detect_language, route, stop_requested
 from .learning import reflect, select
 from .learning.store import Store
 from .speech import WAKE, wake_split as _speech_wake_split
@@ -63,14 +66,9 @@ def wake_split(text: str) -> tuple[bool, str]:
     return _speech_wake_split(text)
 
 
-def _norm(text: str) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", text.casefold())).strip()
-
-
-def is_stop_phrase(text: str) -> bool:
-    t = _norm(text).replace("local dive", "localdive")
+def is_stop_phrase(text: str, task_running: bool = False) -> bool:
     ok, rest = wake_split(text)
-    return t in P.STOP_PHRASES or (ok and _norm(rest) in ("dur", "stop"))
+    return stop_requested(text, task_running) or (ok and stop_requested(rest, task_running))
 
 
 class DoubleEsc:
@@ -112,19 +110,25 @@ class Service:
     def __init__(self, settings: Settings, llm, speech_factory: Callable, agent_factory: Callable,
                  store=None, esc_probe: Callable[[], bool] | None = None, gpu_probe: Callable = nvidia_gpu,
                  save: Callable = save_settings, status_interval: float = 2.0, host: str = "127.0.0.1",
-                 port: int | None = None, store_executor: ThreadPoolExecutor | None = None):
+                 port: int | None = None, store_executor: ThreadPoolExecutor | None = None,
+                 metrics_path=None):
         self.settings, self.llm, self.store = settings, llm, store
         self._store_executor = store_executor
         self.gpu_probe, self.save, self.status_interval = gpu_probe, save, status_interval
         self.host, self.port = host, settings.ws_port if port is None else port
         self.esc_probe = esc_probe
+        self._metrics_path = Path(metrics_path) if metrics_path is not None else ROOT / "logs" / "metrics.jsonl"
+        self._metrics_lock = threading.Lock()
+        self._metrics: dict | None = None
+        self._history: collections.deque[dict] = collections.deque(maxlen=12)
+        self._cancelled = threading.Event()
+        self._task_active = False
         self.agent = agent_factory(self)  # self is the EventSink
-        self.speech = speech_factory(settings, self._on_partial, self._on_final, lambda lvl: None)
         self._lock = threading.RLock()
         self._state = P.BOSTA
         self._busy = False
         self._paused = False
-        self._queue: collections.deque[str] = collections.deque()
+        self._queue: collections.deque[tuple[str, float]] = collections.deque()
         self._pending_confirms: set[str] = set()
         self._listen_until = 0.0
         self._last_latency = 0
@@ -136,6 +140,9 @@ class Service:
         self._stop_evt: asyncio.Event | None = None
         self._threads: list[threading.Thread] = []
         self._worker_thread: threading.Thread | None = None
+        self.speech = speech_factory(settings, self._on_partial, self._on_final, lambda lvl: None)
+        if hasattr(self.speech, "on_speech_start"):
+            self.speech.on_speech_start = self._barge_in
 
     # ------------------------------------------------------------------ outgoing
     def _send(self, msg: dict) -> None:
@@ -174,6 +181,8 @@ class Service:
         if type == "plan":
             self._send({"type": P.PLAN, "steps": list(payload.get("steps", [])), "current": payload.get("current", 0)})
         elif type == "step":
+            if self._metrics is not None and self._metrics["t_first_action"] is None:
+                self._metrics["t_first_action"] = now
             if self._last_step_t is not None:
                 self._last_latency = (now - self._last_step_t) * 1000
             self._last_step_t = now
@@ -213,14 +222,20 @@ class Service:
         self._send({"type": P.STATE, "state": st})
 
     # ------------------------------------------------------------------ speech
+    def _barge_in(self) -> None:
+        with self._lock:
+                self._listen_until = time.monotonic() + LISTEN_WINDOW_S
+
     def _on_partial(self, text: str) -> None:
+        if text.strip():
+            self._barge_in()
         wake, cmd = wake_split(text)
         with self._lock:
             active = self._busy
             listening = time.monotonic() < self._listen_until
-        if active or not (wake or listening):
+        if not (wake or listening) or (active and not listening):
             return
-        if wake:
+        if wake and not active:
             self._listen_until = time.monotonic() + LISTEN_WINDOW_S
             self._set_state(P.DINLIYOR)
         self._send({"type": P.TRANSCRIPT, "text": cmd if wake else text, "final": False})
@@ -232,21 +247,19 @@ class Service:
             log.exception("on_final failed")
 
     def _handle_final(self, text: str) -> None:
-        wake, cmd = wake_split(text)
+        # The speech callback provides duration; its arrival is the endpoint time available here.
         now = time.monotonic()
+        wake, cmd = wake_split(text)
         with self._lock:
             active = self._busy
             listening = now < self._listen_until
-        if active and is_stop_phrase(text):
-            self.stop()
-            return
-        if active:
-            if wake and cmd.strip():
-                self.submit(cmd.strip())
+        if active and is_stop_phrase(text, self._task_active):
+            self._voice_stop(now)
             return
         if wake and not cmd.strip():
-            self._listen_until = now + LISTEN_WINDOW_S
-            self._set_state(P.DINLIYOR)
+            if not active:
+                self._listen_until = now + LISTEN_WINDOW_S
+                self._set_state(P.DINLIYOR)
             return
         if not wake and not listening:
             return
@@ -254,23 +267,27 @@ class Service:
         if cmd:
             self._listen_until = 0.0
             self._send({"type": P.TRANSCRIPT, "text": cmd, "final": True})
-            self.submit(cmd)
+            self.submit(cmd, now)
 
     # ------------------------------------------------------------------ runs
-    def submit(self, cmd: str) -> None:
+    def submit(self, cmd: str, speech_end: float | None = None) -> None:
+        started = time.monotonic() if speech_end is None else speech_end
         with self._lock:
             if self._busy:
-                self._queue.append(cmd)
+                if is_stop_phrase(cmd, self._task_active):
+                    self._voice_stop(started)
+                    return
+                self._queue.append((cmd, started))
                 self._send({"type": P.QUEUED, "text": cmd})
             else:
-                self._start_worker(cmd)
+                self._start_worker((cmd, started))
 
-    def _start_worker(self, cmd: str) -> None:
+    def _start_worker(self, item: tuple[str, float]) -> None:
         # Caller holds _lock so the watchdog cannot see a worker before it starts.
         self._busy = True
+        self._cancelled.clear()
         try:
-            self._worker_thread = threading.Thread(target=self._worker, args=(cmd,), daemon=True, name="agent-run")
-            self._set_state(P.UYGULUYOR)
+            self._worker_thread = threading.Thread(target=self._worker, args=(item,), daemon=True, name="agent-run")
             self._worker_thread.start()
         except BaseException:
             self._reset_run()
@@ -279,20 +296,18 @@ class Service:
     def _reset_run(self) -> None:
         # Caller holds _lock so the idle notification precedes any new run.
         self._busy = self._paused = False
+        self._task_active = False
         self._worker_thread = None
         self._pending_confirms.clear()
         self._state = P.BOSTA
         self._send({"type": P.STATE, "state": P.BOSTA})
 
-    def _worker(self, cmd: str) -> None:
+    def _worker(self, item: tuple[str, float]) -> None:
         try:
             while True:
                 self._last_step_t = None
                 try:
-                    if self.store is None:
-                        self.agent.run(cmd, cmd)
-                    else:
-                        self._run_with_learning(cmd)
+                    self._route_command(*item)
                 except BaseException as e:
                     log.exception("Görev çalıştırılamadı")
                     self._send({"type": P.ERROR, "message": getattr(e, "message", None) or str(e)
@@ -303,8 +318,10 @@ class Service:
                         return
                     self._pending_confirms.clear()
                     self._paused = False
-                    cmd = self._queue.popleft()
-                    self._set_state(P.UYGULUYOR)
+                    self._task_active = False
+                    self._cancelled.clear()
+                    self._set_state(P.BOSTA)
+                    item = self._queue.popleft()
         except BaseException:
             log.exception("Görev iş parçacığı beklenmedik biçimde sonlandı")
         finally:
@@ -313,6 +330,95 @@ class Service:
                     self._reset_run()
                     if self._queue:
                         self._start_worker(self._queue.popleft())
+
+    def _record_metrics(self, metrics: dict) -> None:
+        metrics["t_done"] = time.monotonic()
+        try:
+            with self._metrics_lock:
+                self._metrics_path.parent.mkdir(parents=True, exist_ok=True)
+                with self._metrics_path.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps(metrics) + "\n")
+        except OSError:
+            log.exception("Ölçümler kaydedilemedi")
+
+    def _voice_stop(self, speech_end: float) -> None:
+        self._send({"type": P.INTENT, "intent": "stop", "label": "Durdur"})
+        done = time.monotonic()
+        self.stop()
+        self._record_metrics({"intent": "stop", "t_speech_end": speech_end, "t_route_done": done,
+                              "t_first_action": None})
+
+    def _route_command(self, cmd: str, speech_end: float) -> None:
+        metrics = dict(intent=None, t_speech_end=speech_end, t_route_done=None, t_first_action=None)
+        self._metrics = metrics
+        try:
+            world = getattr(self.agent, "world", None)
+            snapshot = world.snapshot() if world is not None else None
+            foreground = getattr(snapshot, "foreground", None)
+            if foreground is None:
+                foreground = next((w for w in getattr(snapshot, "windows", ()) if w.focused), None)
+            decision = route(cmd, self.llm, {"foreground_title": foreground.title if foreground else ""})
+            metrics.update(intent=decision.intent, t_route_done=time.monotonic())
+            with self._lock:
+                if self._cancelled.is_set():
+                    return
+                self._task_active = decision.intent == "task"
+                label = {"chat": "Sohbet", "question": "Soru", "clarify": "Açıklama",
+                         "task": f"Görev: {decision.task_text or cmd}", "stop": "Durdur"}[decision.intent]
+                self._send({"type": P.INTENT, "intent": decision.intent, "label": label})
+            if decision.intent == "stop":
+                self.stop()
+            elif decision.intent == "task":
+                self._run_task(decision, cmd)
+            else:
+                self._reply(decision, cmd, metrics)
+        finally:
+            self._metrics = None
+            self._record_metrics(metrics)
+
+    def _reply(self, decision: Route, cmd: str, metrics: dict) -> None:
+        reply = decision.reply
+        if decision.intent == "question" or not reply:
+            reply = answer(self.llm, cmd, list(self._history), decision.creative)
+        if not reply:
+            return
+        lang = decision.lang or detect_language(cmd)
+        with self._lock:
+            if self._cancelled.is_set():
+                return
+            self._history.extend(({"role": "user", "content": cmd}, {"role": "assistant", "content": reply}))
+            self._send({"type": P.REPLY, "text": reply, "lang": lang})
+
+    def _run_task(self, decision: Route, said_text: str) -> None:
+        task = decision.task_text or said_text
+        calls = decision.tool_calls
+        if decision.creative:
+            draft = answer(self.llm, said_text, list(self._history), creative=True)
+            if not draft:
+                raise ValueError("Yazılacak metin oluşturulamadı.")
+            if any(call["name"] == "type_text" for call in calls):
+                calls = [{"name": "type_text", "args": {"text": draft}} if call["name"] == "type_text"
+                         else call for call in calls]
+            else:
+                # Vision must determine where in the workflow typing belongs.
+                calls = []
+            task += "\nYazılacak metni aynen kullan (JSON dizesi): " + json.dumps(draft, ensure_ascii=False)
+        with self._lock:
+            if self._cancelled.is_set():
+                return
+            self._set_state(P.UYGULUYOR)
+        run_tools = getattr(self.agent, "run_tools", None)
+        if calls and not decision.needs_vision and run_tools is not None:
+            try:
+                if run_tools(calls, said_text).ok:
+                    return
+            except Exception:
+                log.exception("Araç çalıştırılamadı")
+        if not self._cancelled.is_set():
+            if self.store is None:
+                self.agent.run(task, said_text)
+            else:
+                self._run_with_learning(task, said_text)
 
     def _watch_worker(self) -> None:
         with self._lock:
@@ -327,7 +433,7 @@ class Service:
             return self._store_executor.submit(fn, *args).result()
         return fn(*args)
 
-    def _run_with_learning(self, cmd: str) -> None:
+    def _run_with_learning(self, cmd: str, said_text: str) -> None:
         world = getattr(self.agent, "world", None)
         app, site = _foreground_scope(world.snapshot()) if world is not None else ("", None)
         lessons = self._store_call(select.choose, self.store, app, site)
@@ -346,7 +452,9 @@ class Service:
             return ("Öğrenilmiş dersler (mevcut ekrana ve isteğe uygunsa kullan):\n- "
                     + "\n- ".join(items)) if items else ""
 
-        result = self.agent.run(cmd, cmd, extra_context=context)
+        if self._cancelled.is_set():
+            return
+        result = self.agent.run(cmd, said_text, extra_context=context)
 
         def record():
             run_id = self.store.record_run(cmd, result)
@@ -382,6 +490,7 @@ class Service:
     def stop(self) -> None:
         log.info("stop requested")
         with self._lock:
+            self._cancelled.set()
             self._queue.clear()
             self._paused = False
         self.agent.stop()
@@ -531,7 +640,7 @@ class Service:
         except Exception:
             pass
         try:
-            self.agent.stop()
+            self.stop()
             if hasattr(self.agent, "close"):
                 self.agent.close()
         except Exception:
@@ -590,3 +699,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+

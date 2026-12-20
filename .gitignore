@@ -1,5 +1,5 @@
-models/
-tools/
+/models/
+/tools/
 .venv/
 agent/runs/
 agent/voice/
@@ -11,3 +11,4 @@ __pycache__/
 *.pyc
 *.log
 .pytest_cache/
+.cloudex-tmp*/

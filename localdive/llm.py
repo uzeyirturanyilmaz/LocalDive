@@ -147,11 +147,11 @@ class LLM:
 
     # ---- inference
     def chat(self, messages: list[dict], schema: dict | None = None, max_tokens: int = 256,
-             timeout: float = 120) -> tuple[str, dict]:
+             timeout: float = 120, temperature: float = 0.0) -> tuple[str, dict]:
         if not self.external and (self._restarting or not self._alive()):
             self._restart_in_background()
             raise LLMError(RESTARTING)
-        body = {"messages": messages, "temperature": 0, "max_tokens": max_tokens, "cache_prompt": True}
+        body = {"messages": messages, "temperature": temperature, "max_tokens": max_tokens, "cache_prompt": True}
         if schema is not None:
             body["response_format"] = {"type": "json_object", "schema": schema}
         req = urllib.request.Request(self.base_url + "/v1/chat/completions", json.dumps(body).encode(),

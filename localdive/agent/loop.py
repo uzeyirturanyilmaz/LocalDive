@@ -14,6 +14,8 @@ from typing import Callable, Protocol
 
 from PIL import Image
 
+from localdive import tools
+
 from . import actions, executor, planner, policy, screen, uia
 from .types import Action, RunResult, StepRecord
 
@@ -38,9 +40,49 @@ Read unexpected dialogs and decide if they block the task. If unrelated, close t
 Use wait when something is loading. If the plan no longer fits, use replan with a plan list of remaining sub-goals in Turkish.
 Say done when the current goal is complete. If it is truly impossible, use fail and explain why in thought.
 Never invent data. Get information the user asks for from the screen or web."""
+SYSTEM += (
+    '\nPrefer a direct tool when one fits. Use clicks only for things tools cannot do.'
+    '\nFor action "tool", put a JSON string in text containing {"name":"...","args":{...}}.'
+    '\nAvailable tools: ' + json.dumps(tools.TOOL_SPECS, ensure_ascii=False)
+)
+STEP_SCHEMA = {
+    **actions.SCHEMA,
+    "properties": {
+        **actions.SCHEMA["properties"],
+        "action": {"type": "string", "enum": [*actions.KINDS, "tool"]},
+    },
+}
+
+
+def _parse_step(raw, profile):
+    # Keep the legacy action parser and schema independent of tool dispatch.
+    action, *feedback = actions.parse_step(raw, profile)
+    if action is not None:
+        return action, *feedback
+    try:
+        data = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])
+    except json.JSONDecodeError:
+        return None, *feedback
+    if isinstance(data, dict) and data.get("action") == "tool" and isinstance(data.get("text"), str):
+        if all(isinstance(data.get(key), str) for key in ("observation", "expectation")):
+            met = data.get("previous_expectation_met")
+            return Action("tool", text=data["text"]), data["observation"], data["expectation"], (
+                met if isinstance(met, bool) else None)
+    return None, *feedback
+
+
+def _tool_call(call):
+    if isinstance(call, dict) and isinstance(call.get("name"), str) and isinstance(call.get("args"), dict):
+        return call["name"], call["args"]
+    return "", {}
 
 
 def _signature(action: Action) -> tuple:
+    if action.kind == "tool":
+        try:
+            return action.kind, json.dumps(json.loads(action.text), sort_keys=True)
+        except json.JSONDecodeError:
+            return action.kind, action.text
     if action.kind == "hotkey":
         return action.kind, tuple(action.keys)
     if action.kind == "scroll":
@@ -102,6 +144,8 @@ class Agent:
         rid = f"c{next(self._ids)}"
         ev, box = threading.Event(), []
         with self._lock:
+            if self._stop.is_set():
+                return False
             self._confirms[rid] = (ev, box)
         timeout = self.settings.confirm_timeout_s
         self.events.emit("confirm", id=rid, kind=kind, label=label, text=text, timeout_s=timeout)
@@ -191,6 +235,52 @@ class Agent:
             f": {a.text.strip()}" if a.kind == "type" else (f": {'+'.join(a.keys)}" if a.kind == "hotkey" else t))
 
     # ------------------------------------------------------------------ run
+    def _run_tool(self, index, name, args, said, goal):
+        if self._stop.is_set():
+            return tools.ToolResult(False, STOPPED)
+        if not name:
+            return tools.ToolResult(False, "Araç çağrısı geçersiz.")
+        label = tools.tool_label(name, args)
+        self.events.emit("step", index=index, label=label, target=None)
+
+        def confirm(kind, label):
+            return self._ask(kind, label, args.get("text") if kind == "text" else None)
+
+        ctx = tools.ToolContext(said, self.world, confirm)
+        ctx._stopped = self._stop.is_set
+        ctx._execute = self.execute
+        ctx._is_dialog = self.is_dialog
+        ctx._subgoal = goal
+        result = tools.run_tool(name, args, ctx)
+        return tools.ToolResult(False, STOPPED) if self._stop.is_set() else result
+
+    def run_tools(self, tool_calls: list[dict], said_text: str) -> RunResult:
+        self._stop.clear()
+        self._resume.set()
+        start = time.monotonic()
+        records = []
+        ok, reason = bool(tool_calls), "Tamamlandı" if tool_calls else "Çalıştırılacak araç yok."
+        for index, call in enumerate(tool_calls, 1):
+            while not self._resume.wait(0.2):
+                pass
+            if self._stop.is_set():
+                ok, reason = False, STOPPED
+                break
+            name, args = _tool_call(call)
+            raw = json.dumps(call, ensure_ascii=False)
+            step_start = time.monotonic()
+            result = self._run_tool(index, name, args, said_text, said_text)
+            records.append(StepRecord(index, raw, Action("tool", text=raw),
+                                      "executed" if result.ok else "failed", result.message,
+                                      (time.monotonic() - step_start) * 1000, None, 0))
+            if not result.ok:
+                ok, reason = False, result.message
+                break
+        if self._stop.is_set():
+            ok, reason = False, STOPPED
+        self.events.emit("done", ok=ok, reason=reason)
+        return RunResult(ok, reason, said_text, records, [said_text], time.monotonic() - start)
+
     def run(self, command: str, said_text: str | None = None,
             extra_context: str | Callable[[list[str]], str] = "") -> RunResult:
         said = command if said_text is None else said_text
@@ -203,7 +293,7 @@ class Agent:
             if self.world is None:
                 from .world import World
                 self.world, self._owns_world = World().start(), True
-            subgoals = planner.plan(self.llm, command)
+            subgoals = (planner.plan(self.llm, command) if planner.needs_plan(command) else []) or [command]
             self.events.emit("plan", steps=subgoals.copy() or [command], current=0)
             context = extra_context(subgoals) if callable(extra_context) else extra_context
             ok, reason = self._steps(command, said, subgoals, records, start, context)
@@ -294,11 +384,11 @@ class Agent:
                 {"role": "user", "content": parts},
             ]
             t = time.perf_counter()
-            raw, _timings = self.llm.chat(messages, schema=actions.SCHEMA, max_tokens=512)
+            raw, _timings = self.llm.chat(messages, schema=STEP_SCHEMA, max_tokens=512)
             lat = (time.perf_counter() - t) * 1000
             if self._stop.is_set():
                 return False, STOPPED
-            action, observation, expectation, met = actions.parse_step(raw, profile)
+            action, observation, expectation, met = _parse_step(raw, profile)
             if pending is not None:
                 line = pending + f" | model saw: {observation or '(no observation)'}"
                 history.append(line)
@@ -344,6 +434,31 @@ class Agent:
             elif action.kind == "fail":
                 rec("executed")
                 return False, "Model başaramadı" + (f": {action.thought}" if action.thought else "")
+            elif action.kind == "tool":
+                try:
+                    name, args = _tool_call(json.loads(action.text))
+                except json.JSONDecodeError:
+                    name, args = "", {}
+                if self._dead_loop(action, records[-7:]):
+                    why = REPEATED
+                    rec("blocked")
+                    history.append(f"step {index}: blocked: {why}")
+                    continue
+                result = self._run_tool(index, name, args, said, subgoals[sg] if subgoals else command)
+                if self._stop.is_set():
+                    return False, STOPPED
+                why = result.message
+                lat = (time.perf_counter() - t) * 1000
+                rec("executed" if result.ok else "failed")
+                policy_blocks = 0
+                if result.ok:
+                    prev_frame, prev_image = snap.frame, now_image
+                    pending = f"step {index}: {why} | expected: {expectation}"
+                    if name != "wait_for_window":
+                        self._settle(name in ("open_url", "web_search"), None)
+                else:
+                    history.append(f"step {index}: tool failed: {why}")
+                continue
             else:
                 typing_click = action.kind == "type" and not action.text.strip() and bool(
                     action.element is not None or (action.x and action.y))

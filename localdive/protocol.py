@@ -11,6 +11,7 @@ STATES = (BOSTA, DINLIYOR, DUSUNUYOR, UYGULUYOR, ONAY, DURAKLATILDI, GIZLI)
 # service -> UI
 STATE, TRANSCRIPT, PLAN, STEP, CONFIRM, STATUS, ERROR, QUEUED, LESSONS = (
     "state", "transcript", "plan", "step", "confirm", "status", "error", "queued", "lessons")
+INTENT, REPLY = "intent", "reply"
 # UI -> service
 COMMAND, CONFIRM_ANSWER, STOP, PAUSE, RESUME, SET_MODEL = (
     "command", "confirm_answer", "stop", "pause", "resume", "set_model")

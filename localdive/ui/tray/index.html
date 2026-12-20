@@ -94,7 +94,7 @@ const svg=s=>'<svg aria-hidden="true" viewBox="0 0 24 24">'+s+'</svg>'
 const icon=name=>svg('<path d="'+paths[name]+'"/>')
 const keys=['bosta','dinliyor','dusunuyor','uyguluyor','onay','duraklatildi','gizli']
 const names=['Boşta','Dinliyor','Düşünüyor','Uyguluyor','Onay bekliyor','Duraklatıldı','Boşta']
-const tones=['#cedbea','#63f5d3','#aabaff','#64f1d2','#ffce83','#c7d3e5','#cedbea']
+const tones=['#cedbea','#63f5d3','#aabaff','#64f1d2','#ffce83','#c7d3e5','#cedbea','#64f1d2']
 const T={state:0,plan:[],cur:0,label:'',model:'',latency:null,used:null,total:null,connected:true}
 const fly=$('fly')
 
@@ -119,7 +119,7 @@ function renderMeta(){
 }
 function refresh(){
  const s=T.state
- const badge=s===3?svg('<g><circle cx="12" cy="12" r="9" stroke-dasharray="38 19"/><circle cx="12" cy="12" r="3" fill="currentColor"/></g>'):icon(['idle','wave','reload','','clock','pause','idle'][s])
+ const badge=s===3?svg('<g><circle cx="12" cy="12" r="9" stroke-dasharray="38 19"/><circle cx="12" cy="12" r="3" fill="currentColor"/></g>'):icon(['idle','wave','reload','','clock','pause','idle','wave'][s])
  $('largeIcon').innerHTML=badge
  $('largeIcon').querySelector('svg').classList.toggle('acting',s===3)
  fly.style.setProperty('--tone',tones[s])

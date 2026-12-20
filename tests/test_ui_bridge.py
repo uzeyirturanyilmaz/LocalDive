@@ -1,6 +1,5 @@
 """Feeds every protocol message to the overlay page (headless) and checks the DOM."""
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -59,10 +58,6 @@ def _apply(page, msg):
     _js(page, "LD.apply(%s); 0" % json.dumps(msg))
 
 
-def _dbg(page):
-    return _js(page, "JSON.stringify(LD.debug())") and json.loads(_js(page, "JSON.stringify(LD.debug())"))
-
-
 def test_bridge_maps_messages():
     page = _load(OVERLAY)
     assert _js(page, "typeof LD.apply") == "function"
@@ -105,6 +100,7 @@ def test_bridge_maps_messages():
                   "text": None, "timeout_s": 8})
     assert _js(page, "document.getElementById('ask').hidden") is False
     assert _js(page, "document.getElementById('island').dataset.state") == "4"
+    assert _js(page, "LD.debug().collapsed") is False
     assert _js(page, "document.getElementById('askLabel').textContent") == "Gönder'e tıklayayım mı?"
     assert _js(page, "document.getElementById('yes').textContent") == "Onayla"
     assert _js(page, "document.getElementById('no').textContent") == "İptal"
@@ -116,9 +112,12 @@ def test_bridge_maps_messages():
     assert json.loads(out) == [{"type": "confirm_answer", "id": "c1", "ok": True}]
 
     # text confirmation card
+    _apply(page, {"type": "state", "state": "uyguluyor"})
+    assert _js(page, "LD.debug().collapsed") is True
     _apply(page, {"type": "confirm", "id": "c2", "kind": "text", "label": "Bu metni yazayım mı?",
                   "text": "Merhaba Ayşe", "timeout_s": 8})
     assert _js(page, "document.getElementById('ask').hidden") is False
+    assert _js(page, "LD.debug().collapsed") is False
     assert _js(page, "document.getElementById('yes').textContent") == "Yaz"
     assert _js(page, "document.getElementById('askText').hidden") is False
     assert _js(page, "document.getElementById('askText').textContent") == "Merhaba Ayşe"
@@ -130,6 +129,7 @@ def test_bridge_maps_messages():
     _apply(page, {"type": "confirm", "id": "c3", "kind": "action", "label": "x", "text": None, "timeout_s": 8})
     _apply(page, {"type": "state", "state": "uyguluyor"})
     assert _js(page, "document.getElementById('ask').hidden") is True
+    assert _js(page, "LD.debug().collapsed") is True
 
     # error, queued, status (no crash, text visible)
     _apply(page, {"type": "error", "message": "Model yeniden başlatılıyor"})
@@ -152,6 +152,101 @@ def test_bridge_maps_messages():
     assert rects and rects[-1]["asleep"] is True
 
 
+def test_reply_and_intent_in_mini_and_expanded_bar():
+    page = _load(OVERLAY)
+    _apply(page, {"type": "state", "state": "dusunuyor"})
+    _apply(page, {"type": "intent", "intent": "question", "label": "Soru"})
+    reply = "Seni duyuyorum.\n" * 20
+    _apply(page, {"type": "reply", "text": reply, "lang": "tr"})
+    assert _js(page, "$('intent').textContent") == "Soru"
+    assert _js(page, "$('intent').hidden") is False
+    assert _js(page, "LD.debug().status") == reply
+    assert _js(page, "getComputedStyle($('status')).whiteSpace") == "nowrap"
+    assert _js(page, "getComputedStyle($('status')).textOverflow") == "ellipsis"
+
+    _apply(page, {"type": "state", "state": "dinliyor"})
+    assert _js(page, "$('level').classList.contains('live')") is True
+    assert _js(page, "$('level').children.length") == 6
+    _apply(page, {"type": "reply", "text": reply, "lang": "tr"})
+    assert _js(page, "LD.debug().collapsed") is True
+    _js(page, "$('status').click(); 0")
+    assert _js(page, "LD.debug().collapsed") is False
+    assert _js(page, "$('reply').textContent") == reply
+    assert _js(page, "getComputedStyle($('reply')).overflowY") == "auto"
+    assert _js(page, "$('reply').scrollHeight > $('reply').clientHeight") is True
+
+    _apply(page, {"type": "state", "state": "bosta"})
+    assert _js(page, "$('level').classList.contains('live')") is False
+    assert _js(page, "$('reply').hidden") is False
+    _apply(page, {"type": "intent", "intent": "task", "label": "Görev: Not Defteri’ni aç"})
+    assert _js(page, "$('reply').hidden") is True
+    assert _js(page, "$('intent').textContent") == "Görev: Not Defteri’ni aç"
+    _apply(page, {"type": "state", "state": "dinliyor"})
+    assert _js(page, "$('intent').hidden && $('reply').hidden") is True
+    assert _js(page, "LD.debug().status") == "Dinliyor"
+
+
+def test_mini_and_idle_timers_follow_user_interaction():
+    page = _load(OVERLAY)
+    assert _js(page, "LD.debug().collapsed") is True
+    _apply(page, {"type": "state", "state": "dinliyor"})
+    # Drive the overlay's timeouts without sleeping or depending on Qt timer precision.
+    assert _js(page, """(() => {
+        let now = 0;
+        const timers = new Map();
+        window.setTimeout = (fn, ms) => {
+            const id = Symbol();
+            timers.set(id, {fn, due: now + ms});
+            return id;
+        };
+        window.clearTimeout = id => timers.delete(id);
+        window.advance = ms => {
+            now += ms;
+            for (const [id, timer] of timers) {
+                if (timer.due <= now) {
+                    timers.delete(id);
+                    timer.fn();
+                }
+            }
+        };
+        return true;
+    })()""") is True
+    for state in ("dinliyor", "dusunuyor", "uyguluyor"):
+        _apply(page, {"type": "state", "state": state})
+        _js(page, "$('island').dispatchEvent(new Event('pointerenter')); 0")
+        assert _js(page, "$('island').classList.contains('mini')") is True
+        assert _js(page, "$('head').getBoundingClientRect().height") == 42
+
+    _js(page, "$('status').click(); advance(3900); 0")
+    _apply(page, {"type": "state", "state": "dusunuyor"})
+    assert _js(page, "LD.debug().collapsed") is False
+    _js(page, "advance(100); 0")
+    assert _js(page, "LD.debug().collapsed") is True
+
+    _js(page, """$('status').dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'a', bubbles: true, cancelable: true
+    })); 0""")
+    assert _js(page, "LD.debug().collapsed") is False
+    assert _js(page, "$('input').value") == "a"
+    _js(page, "advance(3900); $('input').dispatchEvent(new Event('input')); advance(100); 0")
+    assert _js(page, "LD.debug().collapsed") is False
+    _js(page, "advance(3900); 0")
+    assert _js(page, "LD.debug().collapsed") is True
+
+    _apply(page, {"type": "confirm", "id": "c1", "kind": "text", "label": "Bu metni yazayım mı?",
+                  "text": "Merhaba Ayşe", "timeout_s": 8})
+    _js(page, "advance(4000); 0")
+    assert _js(page, "!LD.debug().collapsed && LD.debug().askVisible") is True
+
+    _apply(page, {"type": "state", "state": "bosta"})
+    _js(page, "advance(9999); 0")
+    assert _js(page, "LD.debug().asleep") is False
+    _js(page, "advance(1); 0")
+    assert _js(page, "LD.debug().asleep") is True
+    _apply(page, {"type": "state", "state": "dinliyor"})
+    assert _js(page, "!LD.debug().asleep && LD.debug().collapsed") is True
+
+
 def test_tray_page_maps_messages():
     page = _load(TRAY)
     _apply(page, {"type": "state", "state": "uyguluyor"})
@@ -170,3 +265,5 @@ def test_tray_page_maps_messages():
     assert "Devam" in _js(page, "document.getElementById('pause').textContent")
     _js(page, "document.getElementById('pause').click(); 0")
     assert {"type": "resume"} in json.loads(_js(page, "JSON.stringify(LD.outbox)"))
+    _apply(page, {"type": "state", "state": "dinliyor"})
+    assert _js(page, "document.getElementById('current').textContent") == "Dinliyor"

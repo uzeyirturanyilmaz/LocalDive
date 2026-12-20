@@ -13,6 +13,7 @@ from localdive.agent import executor
 from localdive.agent.types import Action, RunResult, StepRecord
 from localdive.learning.store import Lesson, Recipe, Store
 from localdive.config import Settings
+from localdive.intent import SCHEMA
 from localdive.llm import LLMError
 from localdive.service import DoubleEsc, Service, is_stop_phrase
 
@@ -30,6 +31,15 @@ class FakeSpeech:
 class FakeLLM:
     def __init__(self): self.switched = []
     def switch_model(self, n): self.switched.append(n)
+
+    def chat(self, messages, **kwargs):
+        return task_route()
+
+
+def task_route(**overrides):
+    data = dict(intent="task", task_text="", confidence=1, lang="tr", creative=False,
+                needs_vision=True, tool_calls=[])
+    return json.dumps(data | overrides), {}
 
 
 class FakeAgent:
@@ -76,6 +86,7 @@ def make(mode="plain", **kw):
         holder["agent"] = FakeAgent(ev, mode)
         return holder["agent"]
     saved = []
+    kw.setdefault("metrics_path", service.ROOT / ".cloudex-tmp" / "test-service-metrics.jsonl")
     svc = Service(s, FakeLLM(), FakeSpeech, factory, gpu_probe=lambda: (100, 12000), save=saved.append,
                   status_interval=0.2, port=0, **kw)
     svc.start()
@@ -316,6 +327,8 @@ def test_run_records_and_reflects():
     llm = Mock(spec=["chat"])
 
     def chat(messages, **kwargs):
+        if kwargs.get("schema") is SCHEMA:
+            return task_route()
         reflecting.set()
         assert release_reflection.wait(5)
         return "YouTube.com chrome.exe arama alanına tıkla.", {}
@@ -335,7 +348,8 @@ def test_run_records_and_reflects():
     store.add_lesson.side_effect = lambda *args: saved.set()
     store.update_statuses.side_effect = update_statuses
     agent = SimpleNamespace(world=SimpleNamespace(snapshot=lambda: snapshot), run=run, stop=lambda: None)
-    svc = Service(Settings(), llm, FakeSpeech, lambda _: agent, store=store)
+    svc = Service(Settings(), llm, FakeSpeech, lambda _: agent, store=store,
+                  metrics_path=service.ROOT / ".cloudex-tmp" / "test-service-metrics.jsonl")
     try:
         svc.submit(first.command)
         assert reflecting.wait(2)
@@ -458,3 +472,102 @@ def test_stop_phrases():
     assert is_stop_phrase("Dur.")
     assert is_stop_phrase("hey LocalDive, dur")
     assert not is_stop_phrase("durumu göster")
+
+
+def test_chat_reply_shown(tmp_path):
+    path = tmp_path / "metrics.jsonl"
+    svc, agent = make(metrics_path=path)
+    try:
+        c = Client(svc)
+        with c.ws:
+            svc.speech.on_final("Hey LocalDive, Can you hear me?")
+            assert c.pump(lambda m: m.get("type") == "reply")
+            assert {"type": "intent", "intent": "chat", "label": "Sohbet"} in c.log
+            assert {"type": "reply", "text": "Yes, I can hear you.", "lang": "en"} in c.log
+            assert not agent.runs
+            assert c.pump(lambda m: m.get("state") == "bosta")
+            assert wait(lambda: path.exists() and path.read_text(encoding="utf-8").count("\n") == 1)
+            record = json.loads(path.read_text(encoding="utf-8"))
+            assert record["intent"] == "chat" and record["t_first_action"] is None
+            assert "t_first_audio" not in record
+            assert record["t_speech_end"] <= record["t_route_done"] <= record["t_done"]
+            svc.speech.on_partial("Open")
+            svc.speech.on_final("Open Notepad")
+            assert agent.started.wait(2)
+            assert agent.runs == ["Open Notepad"]
+    finally:
+        svc.close()
+
+
+def test_question_answer_receives_chat_history(tmp_path):
+    svc, agent = make(metrics_path=tmp_path / "metrics.jsonl")
+    try:
+        svc.llm.chat = Mock(return_value=("It is Earth's natural satellite.", {}))
+        svc.submit("Hello")
+        assert wait(lambda: not svc._busy)
+        svc.submit("What is the Moon?")
+        assert wait(lambda: not svc._busy)
+        assert agent.runs == []
+        svc.llm.chat.assert_called_once()
+        messages, = svc.llm.chat.call_args.args
+        assert messages[1:] == [{"role": "user", "content": "Hello"},
+                                {"role": "assistant", "content": "Hello!"},
+                                {"role": "user", "content": "What is the Moon?"}]
+    finally:
+        svc.close()
+
+
+@pytest.mark.parametrize(("ok", "needs_vision"), [(True, False), (False, False), (True, True)])
+def test_tools_route_and_vision_fallback(tmp_path, ok, needs_vision):
+    svc, agent = make(metrics_path=tmp_path / "metrics.jsonl")
+    try:
+        calls = [{"name": "open_app", "args": {"name": "Notepad"}}]
+        svc.llm.chat = Mock(return_value=task_route(tool_calls=calls, needs_vision=needs_vision,
+                                                  task_text="Start Notepad"))
+
+        def run_tools(calls, said_text):
+            svc.emit("step", index=1, label="Not Defteri")
+            return SimpleNamespace(ok=ok)
+
+        agent.run_tools = Mock(side_effect=run_tools)
+        c = Client(svc)
+        with c.ws:
+            c.send(type="command", text="Open Notepad")
+            assert c.pump(lambda m: m.get("state") == "bosta" and "uyguluyor" in c.states())
+        if needs_vision:
+            agent.run_tools.assert_not_called()
+        else:
+            agent.run_tools.assert_called_once_with(calls, "Open Notepad")
+        assert agent.runs == (["Start Notepad"] if needs_vision or not ok else [])
+        record = json.loads(svc._metrics_path.read_text(encoding="utf-8"))
+        assert record["intent"] == "task" and record["t_route_done"] <= record["t_first_action"] <= record["t_done"]
+    finally:
+        svc.close()
+
+
+@pytest.mark.parametrize("needs_vision", [True, False])
+def test_creative_task_uses_generated_draft_and_keeps_original_speech(tmp_path, needs_vision):
+    svc, agent = make(metrics_path=tmp_path / "metrics.jsonl")
+    try:
+        utterance = "Not Defteri'ne bir şiir yaz"
+        draft = "Bir kuş\nBir gökyüzü"
+        svc.llm.chat = Mock(side_effect=[
+            task_route(creative=True, tool_calls=[{"name": "type_text", "args": {"text": ""}}],
+                       needs_vision=needs_vision),
+            (draft, {}),
+        ])
+        agent.run = Mock()
+        agent.run_tools = Mock(return_value=SimpleNamespace(ok=True))
+        svc.submit(utterance)
+        assert wait(lambda: not svc._busy)
+        assert svc.llm.chat.call_args.kwargs["temperature"] == 0.7
+        if needs_vision:
+            goal, said_text = agent.run.call_args.args
+            assert json.dumps(draft, ensure_ascii=False) in goal
+            assert said_text == utterance
+            agent.run_tools.assert_not_called()
+        else:
+            agent.run_tools.assert_called_once_with([{"name": "type_text", "args": {"text": draft}}], utterance)
+            agent.run.assert_not_called()
+    finally:
+        svc.close()

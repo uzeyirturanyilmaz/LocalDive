@@ -22,8 +22,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
 STATES = ["bosta", "dinliyor", "dusunuyor", "uyguluyor", "onay", "duraklatildi", "gizli"]
-NAMES = ["Boşta", "Dinliyor", "Düşünüyor", "Uyguluyor", "Onay bekliyor", "Duraklatıldı", "Boşta"]
-TONES = ["#cedbea", "#63f5d3", "#aabaff", "#64f1d2", "#ffce83", "#c7d3e5", "#cedbea"]
+NAMES = ["Boşta", "Dinliyor", "Düşünüyor", "Uyguluyor", "Onay bekliyor", "Duraklatıldı", "Boşta", "Konuşuyor"]
+TONES = ["#cedbea", "#63f5d3", "#aabaff", "#64f1d2", "#ffce83", "#c7d3e5", "#cedbea", "#64f1d2"]
 
 OVERLAY_W, OVERLAY_H = 560, 760
 FLY_W, FLY_H = 424, 640

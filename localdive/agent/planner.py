@@ -2,6 +2,26 @@
 from __future__ import annotations
 
 import json
+import re
+
+_QUOTED = re.compile(r'''"[^"]*"|“[^”]*”|(?<!\w)'[^']*'(?!\w)|‘[^’]*’''')
+_CONNECTOR = re.compile(r"\b(?:ve|and|sonra|then)\b|,")
+_VERB = re.compile(
+    r"\b(?:open|launch|start|focus|switch|find|search|play|pause|type|write|press|click|close|"
+    r"save|send|delete|show|read|copy|paste|select|wait|scroll|move|minimize|maximize|"
+    r"create|rename|download|upload|enter|visit|go|check|tell|put|choose|"
+    r"aç(?:ıp|ın|ar|sana|abilir misin)?|ara(?:yıp|t|yın)?|bul(?:up|un)?|"
+    r"yaz(?:ıp|ın)?|tıkla(?:yıp|yın)?|bas(?:ıp|ın)?|kapat(?:ıp|ın)?|"
+    r"oynat|çal|duraklat|durdur|kaydet|gönder|sil|paylaş|onayla|"
+    r"seç|bekle|kaydır|kopyala|yapıştır|göster|oku|indir|yükle|"
+    r"git|geç|getir|gir|ekle|oluştur|taşı|değiştir|küçült|büyüt|yap)\b"
+)
+
+
+def needs_plan(command: str) -> bool:
+    """Identify connected clauses with separate action verbs."""
+    clauses = _CONNECTOR.split(_QUOTED.sub(" ", command.lower().replace("i\u0307", "i")))
+    return sum(bool(_VERB.search(clause)) for clause in clauses) >= 2
 
 PLAN_SCHEMA = {"type": "object", "properties": {
     "subgoals": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 8}},

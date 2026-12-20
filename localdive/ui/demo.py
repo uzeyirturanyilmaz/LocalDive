@@ -12,7 +12,7 @@ PLAN = ["Raporlar klasörünü aç", "PDF’leri tarihe göre sırala", "En son 
 
 
 def timeline():
-    """Yields (wait_ms, action). action: dict (service message) | ('shot', name) | ('tray', bool) | ('quit',)."""
+    """Yield delayed service messages, screenshot cues and simulated UI interactions."""
     st = lambda s: {"type": "state", "state": s}
     yield 300, {"type": "status", "model": "Qwen3-VL 8B", "latency_ms": 820, "gpu_used_mb": 9626, "gpu_total_mb": 12288}
     yield 200, st("bosta")
@@ -25,13 +25,15 @@ def timeline():
             yield 100, ("shot", "02-dinliyor")
     yield 700, ("shot", "02b-dinliyor-tam")
     yield 300, st("dusunuyor")
+    yield 200, {"type": "intent", "intent": "task", "label": "Görev: Raporu gönder"}
     yield 900, ("shot", "03-dusunuyor")
     yield 300, {"type": "plan", "steps": PLAN, "current": 0}
     yield 200, st("uyguluyor")
     yield 200, {"type": "step", "index": 2, "label": "Kasım 2026 Raporu.pdf dosyasına tıkla",
                 "target": {"x": 1130, "y": 610}}
     yield 100, {"type": "plan", "steps": PLAN, "current": 2}
-    yield 700, ("shot", "04-uyguluyor-genis")
+    yield 100, ("click",)
+    yield 600, ("shot", "04-uyguluyor-genis")
     yield 600, ("shot", "05-marker")
     yield 4600, ("shot", "06-uyguluyor-mini")
     yield 300, st("onay")
@@ -59,9 +61,15 @@ def timeline():
     yield 900, ("shot", "13-gizli")
     yield 500, st("dinliyor")
     yield 150, ("shot", "14-uyanma-ara")
-    yield 900, {"type": "transcript", "text": "Spotify’da", "final": False}
+    yield 900, {"type": "transcript", "text": "Beni duyuyor musun?", "final": True}
     yield 800, ("shot", "15-uyanma")
-    yield 300, st("bosta")
+    yield 300, st("dusunuyor")
+    yield 200, {"type": "intent", "intent": "chat", "label": "Sohbet"}
+    yield 500, {"type": "reply", "text": "Evet, seni duyuyorum. Bir soru sorabilir ya da birlikte yapacağımız bir işi söyleyebilirsin.", "lang": "tr"}
+    yield 900, ("shot", "16-yanit-yazisi")
+    yield 300, ("click",)
+    yield 900, ("shot", "17-yanit")
+    yield 2400, st("bosta")
 
 
 class Demo(QObject):
@@ -91,6 +99,8 @@ class Demo(QObject):
     def _run(self, action) -> None:
         if isinstance(action, dict):
             self.hub.from_service(action)
+        elif action[0] == "click":
+            self.hub.overlay.run_js("document.getElementById('status').click()")
         elif action[0] == "shot":
             if self.shots:
                 self._shot(action[1])
