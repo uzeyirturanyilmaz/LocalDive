@@ -1,0 +1,448 @@
+"""LocalDive service: LLM + Speech + Agent + WebSocket server (ws://127.0.0.1:ws_port)."""
+from __future__ import annotations
+
+import asyncio
+import collections
+import logging
+import re
+import subprocess
+import threading
+import time
+from typing import Callable
+
+from . import protocol as P
+from .config import ROOT, Settings, load_settings, save_settings
+from .speech import WAKE, wake_split as _speech_wake_split
+import difflib
+
+log = logging.getLogger("localdive.service")
+LISTEN_WINDOW_S = 8.0
+CREATE_NO_WINDOW = 0x08000000
+
+
+def wake_split(text: str) -> tuple[bool, str]:
+    """Like speech.wake_split but takes the SHORTEST matching wake phrase, so short commands
+    ("hey LocalDive, aç") are not swallowed by the fuzzy match. Falls back to speech.wake_split."""
+    words = text.split()
+    for start in range(0, min(3, len(words))):
+        for n in range(1, min(4, len(words) - start) + 1):
+            chunk = re.sub(r"[^a-zçğıöşü]", "", "".join(words[start:start + n]).casefold())
+            chunk = chunk.removeprefix("hey").removeprefix("hay")
+            if chunk and max(difflib.SequenceMatcher(None, chunk, w).ratio() for w in WAKE) >= 0.72:
+                return True, " ".join(words[start + n:]).lstrip(" ,.!")
+    return _speech_wake_split(text)
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", text.casefold())).strip()
+
+
+def is_stop_phrase(text: str) -> bool:
+    t = _norm(text).replace("local dive", "localdive")
+    ok, rest = wake_split(text)
+    return t in P.STOP_PHRASES or (ok and _norm(rest) in ("dur", "stop"))
+
+
+class DoubleEsc:
+    """Edge detector: True when Esc is pressed twice within `window` seconds."""
+
+    def __init__(self, window: float = 1.0):
+        self.window, self.down, self.last = window, False, None
+
+    def feed(self, pressed: bool, now: float) -> bool:
+        fired = False
+        if pressed and not self.down:
+            if self.last is not None and now - self.last <= self.window:
+                fired, self.last = True, None
+            else:
+                self.last = now
+        self.down = pressed
+        return fired
+
+
+def _esc_pressed() -> bool:
+    import ctypes
+    return bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
+
+
+def nvidia_gpu() -> tuple[int, int]:
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=3, creationflags=CREATE_NO_WINDOW).stdout
+        used, total = out.strip().splitlines()[0].split(",")
+        return int(used), int(total)
+    except Exception:
+        return 0, 0
+
+
+class Service:
+    def __init__(self, settings: Settings, llm, speech_factory: Callable, agent_factory: Callable,
+                 store=None, esc_probe: Callable[[], bool] | None = None, gpu_probe: Callable = nvidia_gpu,
+                 save: Callable = save_settings, status_interval: float = 2.0, host: str = "127.0.0.1",
+                 port: int | None = None):
+        self.settings, self.llm, self.store = settings, llm, store
+        self.gpu_probe, self.save, self.status_interval = gpu_probe, save, status_interval
+        self.host, self.port = host, settings.ws_port if port is None else port
+        self.esc_probe = esc_probe
+        self.agent = agent_factory(self)  # self is the EventSink
+        self.speech = speech_factory(settings, self._on_partial, self._on_final, lambda lvl: None)
+        self._lock = threading.RLock()
+        self._state = P.BOSTA
+        self._busy = False
+        self._paused = False
+        self._queue: collections.deque[str] = collections.deque()
+        self._pending_confirms: set[str] = set()
+        self._listen_until = 0.0
+        self._last_latency = 0
+        self._last_step_t: float | None = None
+        self._running = False
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._clients: dict = {}
+        self._ready = threading.Event()
+        self._stop_evt: asyncio.Event | None = None
+        self._threads: list[threading.Thread] = []
+
+    # ------------------------------------------------------------------ outgoing
+    def _send(self, msg: dict) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        data = P.dumps(msg)
+
+        def put():
+            for q in list(self._clients.values()):
+                q.put_nowait(data)
+        try:
+            loop.call_soon_threadsafe(put)
+        except RuntimeError:
+            pass
+
+    def _set_state(self, state: str) -> None:
+        with self._lock:
+            if state == self._state:
+                return
+            self._state = state
+        self._send({"type": P.STATE, "state": state})
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    def status_msg(self) -> dict:
+        used, total = self.gpu_probe()
+        return {"type": P.STATUS, "model": self.settings.model, "latency_ms": int(self._last_latency),
+                "gpu_used_mb": used, "gpu_total_mb": total}
+
+    # ------------------------------------------------------------------ EventSink (called from agent thread)
+    def emit(self, type: str, **payload) -> None:
+        now = time.monotonic()
+        if type == "plan":
+            self._send({"type": P.PLAN, "steps": list(payload.get("steps", [])), "current": payload.get("current", 0)})
+        elif type == "step":
+            if self._last_step_t is not None:
+                self._last_latency = (now - self._last_step_t) * 1000
+            self._last_step_t = now
+            self._send({"type": P.STEP, "index": payload.get("index", 0), "label": payload.get("label", ""),
+                        "target": payload.get("target")})
+            self._back_from_confirm()
+        elif type == "confirm":
+            rid = payload["id"]
+            with self._lock:
+                self._pending_confirms.add(rid)
+            self._set_state(P.ONAY)
+            timeout = payload.get("timeout_s", self.settings.confirm_timeout_s)
+            self._send({"type": P.CONFIRM, "id": rid, "kind": payload.get("kind", "action"),
+                        "label": payload.get("label", ""), "text": payload.get("text"),
+                        "timeout_s": timeout})
+            t = threading.Timer(float(self.settings.confirm_timeout_s), self._confirm_timeout, (rid,))
+            t.daemon = True
+            t.start()
+        elif type == "error":
+            self._send({"type": P.ERROR, "message": payload.get("message", "")})
+
+    def _confirm_timeout(self, rid: str) -> None:
+        with self._lock:
+            if rid not in self._pending_confirms:
+                return
+            self._pending_confirms.discard(rid)
+        self.agent.answer_confirm(rid, False)
+        self._back_from_confirm()
+
+    def _back_from_confirm(self) -> None:
+        with self._lock:
+            if self._state == P.ONAY and not self._pending_confirms and self._busy:
+                self._state = P.DURAKLATILDI if self._paused else P.UYGULUYOR
+                st = self._state
+            else:
+                return
+        self._send({"type": P.STATE, "state": st})
+
+    # ------------------------------------------------------------------ speech
+    def _on_partial(self, text: str) -> None:
+        wake, cmd = wake_split(text)
+        with self._lock:
+            active = self._busy
+            listening = time.monotonic() < self._listen_until
+        if active or not (wake or listening):
+            return
+        if wake:
+            self._listen_until = time.monotonic() + LISTEN_WINDOW_S
+            self._set_state(P.DINLIYOR)
+        self._send({"type": P.TRANSCRIPT, "text": cmd if wake else text, "final": False})
+
+    def _on_final(self, text: str, secs: float = 0.0) -> None:
+        try:
+            self._handle_final(text)
+        except Exception:
+            log.exception("on_final failed")
+
+    def _handle_final(self, text: str) -> None:
+        wake, cmd = wake_split(text)
+        now = time.monotonic()
+        with self._lock:
+            active = self._busy
+            listening = now < self._listen_until
+        if active and is_stop_phrase(text):
+            self.stop()
+            return
+        if active:
+            if wake and cmd.strip():
+                self._queue_command(cmd.strip())
+            return
+        if wake and not cmd.strip():
+            self._listen_until = now + LISTEN_WINDOW_S
+            self._set_state(P.DINLIYOR)
+            return
+        if not wake and not listening:
+            return
+        cmd = (cmd if wake else text).strip()
+        if cmd:
+            self._listen_until = 0.0
+            self._send({"type": P.TRANSCRIPT, "text": cmd, "final": True})
+            self.submit(cmd)
+
+    # ------------------------------------------------------------------ runs
+    def _queue_command(self, cmd: str) -> None:
+        with self._lock:
+            self._queue.append(cmd)
+        self._send({"type": P.QUEUED, "text": cmd})
+
+    def submit(self, cmd: str) -> None:
+        with self._lock:
+            if self._busy:
+                busy = True
+            else:
+                busy = False
+                self._busy = True
+        if busy:
+            self._queue_command(cmd)
+            return
+        self._set_state(P.UYGULUYOR)
+        t = threading.Thread(target=self._worker, args=(cmd,), daemon=True, name="agent-run")
+        t.start()
+
+    def _worker(self, cmd: str) -> None:
+        while cmd is not None:
+            self._last_step_t = None
+            try:
+                self.agent.run(cmd, cmd)
+            except Exception as e:
+                log.exception("run failed")
+                self._send({"type": P.ERROR, "message": getattr(e, "message", None) or str(e)})
+            with self._lock:
+                self._pending_confirms.clear()
+                cmd = self._queue.popleft() if self._queue else None
+                if cmd is None:
+                    self._busy = False
+                    self._paused = False
+                    self._state = P.BOSTA
+            if cmd is None:
+                self._send({"type": P.STATE, "state": P.BOSTA})
+            else:
+                self._state = P.UYGULUYOR
+                self._send({"type": P.STATE, "state": P.UYGULUYOR})
+
+    def stop(self) -> None:
+        log.info("stop requested")
+        with self._lock:
+            self._queue.clear()
+            self._paused = False
+        self.agent.stop()
+
+    def pause(self) -> None:
+        with self._lock:
+            self._paused = True
+        if hasattr(self.agent, "pause"):
+            self.agent.pause()
+        self._set_state(P.DURAKLATILDI)
+
+    def resume(self) -> None:
+        with self._lock:
+            self._paused = False
+            busy = self._busy
+        if hasattr(self.agent, "resume"):
+            self.agent.resume()
+        self._set_state(P.UYGULUYOR if busy else P.BOSTA)
+
+    def set_model(self, name: str) -> None:
+        try:
+            self.llm.switch_model(name)
+            self.settings.model = name
+            self.save(self.settings)
+        except Exception as e:
+            self._send({"type": P.ERROR, "message": getattr(e, "message", None) or str(e)})
+            return
+        self._send(self.status_msg())
+
+    # ------------------------------------------------------------------ incoming
+    def handle_message(self, msg: dict) -> dict | None:
+        """Returns a direct reply for the requesting client (or None)."""
+        t = msg.get("type")
+        if t == P.COMMAND:
+            text = str(msg.get("text", "")).strip()
+            if text:
+                self._send({"type": P.TRANSCRIPT, "text": text, "final": True})
+                self.submit(text)
+        elif t == P.CONFIRM_ANSWER:
+            rid = str(msg.get("id", ""))
+            with self._lock:
+                self._pending_confirms.discard(rid)
+            self.agent.answer_confirm(rid, bool(msg.get("ok")))
+            self._back_from_confirm()
+        elif t == P.STOP:
+            self.stop()
+        elif t == P.PAUSE:
+            self.pause()
+        elif t == P.RESUME:
+            self.resume()
+        elif t == P.SET_MODEL:
+            threading.Thread(target=self.set_model, args=(str(msg.get("name", "")),), daemon=True).start()
+        elif t == P.LESSONS:
+            items = []
+            try:
+                if self.store is not None and hasattr(self.store, "lessons"):
+                    items = list(self.store.lessons())
+            except Exception:
+                log.exception("lessons")
+            return {"type": P.LESSONS, "items": items}
+        return None
+
+    # ------------------------------------------------------------------ websocket server
+    async def _handler(self, ws) -> None:
+        q: asyncio.Queue = asyncio.Queue()
+        self._clients[ws] = q
+        q.put_nowait(P.dumps({"type": P.STATE, "state": self._state}))
+        q.put_nowait(P.dumps(self.status_msg()))
+
+        async def sender():
+            while True:
+                await ws.send(await q.get())
+        task = asyncio.ensure_future(sender())
+        try:
+            async for raw in ws:
+                msg = P.loads(raw)
+                if msg is None:
+                    continue
+                reply = await asyncio.get_running_loop().run_in_executor(None, self.handle_message, msg)
+                if reply:
+                    q.put_nowait(P.dumps(reply))
+        except Exception:
+            pass
+        finally:
+            task.cancel()
+            self._clients.pop(ws, None)
+
+    async def _serve(self) -> None:
+        import websockets
+        self._stop_evt = asyncio.Event()
+        async with websockets.serve(self._handler, self.host, self.port) as server:
+            self.port = server.sockets[0].getsockname()[1]
+            self._ready.set()
+            await self._stop_evt.wait()
+
+    def _server_thread(self) -> None:
+        loop = asyncio.new_event_loop()
+        self._loop = loop
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(self._serve())
+        finally:
+            loop.close()
+
+    def _status_loop(self) -> None:
+        while self._running:
+            if self._state == P.DINLIYOR and time.monotonic() > self._listen_until and not self._busy:
+                self._set_state(P.BOSTA)
+            self._send(self.status_msg())
+            time.sleep(self.status_interval)
+
+    def _esc_loop(self) -> None:
+        det = DoubleEsc()
+        while self._running:
+            try:
+                if det.feed(bool(self.esc_probe()), time.monotonic()):
+                    log.info("Esc Esc -> stop")
+                    self.stop()
+            except Exception:
+                log.exception("esc watcher")
+            time.sleep(0.025)
+
+    def start(self, start_speech: bool = True) -> None:
+        self._running = True
+        specs = [("ws", self._server_thread), ("status", self._status_loop)]
+        if self.esc_probe is not None:
+            specs.append(("esc", self._esc_loop))
+        for name, fn in specs:
+            t = threading.Thread(target=fn, daemon=True, name=name)
+            t.start()
+            self._threads.append(t)
+        if not self._ready.wait(10):
+            raise RuntimeError("WebSocket sunucusu başlamadı")
+        if start_speech:
+            self.speech.start()
+
+    def close(self) -> None:
+        self._running = False
+        try:
+            self.speech.stop()
+        except Exception:
+            pass
+        try:
+            self.agent.stop()
+            if hasattr(self.agent, "close"):
+                self.agent.close()
+        except Exception:
+            pass
+        if self._loop and self._stop_evt:
+            self._loop.call_soon_threadsafe(self._stop_evt.set)
+        for t in self._threads:
+            t.join(timeout=3)
+
+
+def main() -> None:
+    from .agent.loop import Agent
+    from .llm import LLM
+    from .speech import Speech
+
+    (ROOT / "logs").mkdir(exist_ok=True)
+    logging.basicConfig(filename=str(ROOT / "logs" / "service.log"), level=logging.INFO, encoding="utf-8",
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    settings = load_settings()
+    llm = LLM(settings)
+    log.info("starting llm (%s)", settings.model)
+    llm.start()
+    svc = Service(settings, llm, Speech, lambda ev: Agent(llm, settings, ev), esc_probe=_esc_pressed)
+    svc.start()
+    log.info("service ready on ws://%s:%s", svc.host, svc.port)
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        svc.close()
+        llm.stop()
+
+
+if __name__ == "__main__":
+    main()

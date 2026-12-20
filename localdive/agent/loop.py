@@ -33,13 +33,22 @@ class Agent:
         self.is_dialog = is_dialog or uia.is_dialog_foreground
         self.sleep = sleep or time.sleep
         self._stop = threading.Event()
+        self._resume = threading.Event()
+        self._resume.set()
         self._confirms: dict[str, tuple[threading.Event, list]] = {}
         self._ids = itertools.count(1)
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------ control
+    def pause(self) -> None:
+        self._resume.clear()
+
+    def resume(self) -> None:
+        self._resume.set()
+
     def stop(self) -> None:
         self._stop.set()
+        self._resume.set()
         with self._lock:
             for ev, _ in self._confirms.values():
                 ev.set()
@@ -131,6 +140,7 @@ class Agent:
     def run(self, command: str, said_text: str | None = None) -> RunResult:
         said = command if said_text is None else said_text
         self._stop.clear()
+        self._resume.set()
         start = time.monotonic()
         records: list[StepRecord] = []
         subgoals: list[str] = []
@@ -165,6 +175,8 @@ class Agent:
                     f"\"{subgoals[sg]}\". Do only this sub-goal now; say done when THIS sub-goal is complete.")
 
         for index in range(1, self.settings.max_steps + 1):
+            while not self._resume.wait(0.2):  # paused between steps
+                start += 0.2
             if self._stop.is_set():
                 return False, STOPPED
             if time.monotonic() - start > WALL_CLOCK_S:
