@@ -28,13 +28,19 @@ LEVEL_FACTOR = 4.0      # mean voiced RMS must exceed noise floor * this
 def wake_split(text: str) -> tuple[bool, str]:
     """Return (wake_found, command) - fuzzy match of 'hey LocalDive' in the first words."""
     words = text.split()
+    best = None  # (ratio, -n, start, n): best similarity wins; on a tie the shorter chunk, so commands aren't swallowed
     for start in range(0, min(3, len(words))):
-        for n in range(min(4, len(words) - start), 0, -1):
+        for n in range(1, min(4, len(words) - start) + 1):
             chunk = re.sub(r"[^a-zçğıöşü]", "", "".join(words[start:start + n]).casefold())
             chunk = chunk.removeprefix("hey").removeprefix("hay")
-            if chunk and max(difflib.SequenceMatcher(None, chunk, w).ratio() for w in WAKE) >= 0.72:
-                rest = " ".join(words[start + n:]).lstrip(" ,.!")
-                return True, rest
+            if not chunk:
+                continue
+            r = max(difflib.SequenceMatcher(None, chunk, w).ratio() for w in WAKE)
+            if r >= 0.72 and (best is None or (round(r, 2), -n) > (round(best[0], 2), -best[3])):
+                best = (r, -n, start, n)
+    if best:
+        _, _, start, n = best
+        return True, " ".join(words[start + n:]).lstrip(" ,.!")
     return False, text
 
 
