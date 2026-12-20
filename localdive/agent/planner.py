@@ -8,8 +8,8 @@ PLAN_SCHEMA = {"type": "object", "properties": {
     "required": ["subgoals"]}
 
 PROMPT = (
-    "Split this computer command into short, ordered sub-goals a Windows desktop agent can do one at a time "
-    "(use the apps the user names; do not add verification-only steps). Write each sub-goal in English, at most "
+    "Draft short, ordered sub-goals for a Windows desktop agent to revise as needed after seeing the screen. "
+    "Use the apps the user names and omit verification-only steps. Write each sub-goal in Turkish, at most "
     "10 words, no repetition. Anything the user wants typed, searched or sent must stay in the user's original "
     "words and language, in single quotes (e.g. search 'the last of us gameplay', type 'merhaba'). "
     "Reply as JSON {\"subgoals\":[...]}.\nCommand: ")

@@ -4,9 +4,11 @@ from __future__ import annotations
 import base64
 import io
 import itertools
+import json
 import os
 import threading
 import time
+from collections import deque
 from typing import Callable, Protocol
 
 from PIL import Image
@@ -17,13 +19,31 @@ from .types import Action, RunResult, StepRecord
 SENT = (1280, 720)
 WALL_CLOCK_S = 300
 STOPPED = "Kullanıcı durdurdu"
-REPEATED = "Aynı işlem tekrar ediyor; pencere zaten açık olabilir, başka bir yol dene"
+REPEATED = "Aynı eylem son 8 adımda 5 kez önerildi. Başka bir yol dene."
+SYSTEM = """You control a Windows PC. Reply with one JSON action per step.
+In observation, describe NOW and whether the last action produced its expected effect. Set previous_expectation_met when you can tell.
+Use thought to reason about what to do and expectation to describe the visible result you expect.
+Use NOW for coordinates (0–1000 relative to the image) and element IDs. Set element to 0 when using coordinates.
+Typing goes into the focused field unless you target a field. A trailing newline presses Enter.
+Start search works regardless of open windows: press win, type the app name, then press Enter if needed.
+A taskbar icon with several windows opens previews. Click the wanted thumbnail.
+Open websites in a new tab with ctrl+t and leave the user's other tabs alone unless asked.
+Read unexpected dialogs and decide if they block the task. If unrelated, close them or move on. Dialog OK needs user confirmation handled by the app.
+Use wait when something is loading. If the plan no longer fits, use replan with a plan list of remaining sub-goals in Turkish.
+Say done when the current goal is complete. If it is truly impossible, use fail and explain why in thought.
+Never invent data. Get information the user asks for from the screen or web."""
 
 
 def _signature(action: Action) -> tuple:
-    target = action.element if action.element is not None else (
-        round((action.x or 0) / 15), round((action.y or 0) / 15))
-    return action.kind, target, action.text, tuple(action.keys)
+    if action.kind == "hotkey":
+        return action.kind, tuple(action.keys)
+    if action.kind == "scroll":
+        return action.kind, action.direction or "down"
+    if action.kind in actions.POINTER or action.kind == "type":
+        target = action.element if action.element is not None else (
+            round((action.x or 0) / 15), round((action.y or 0) / 15))
+        return action.kind, target, action.text if action.kind == "type" else ""
+    return (action.kind,)
 
 
 class EventSink(Protocol):
@@ -97,7 +117,7 @@ class Agent:
         l, t, r, b = rect
         return f"({round(l * 1000 / w)},{round(t * 1000 / h)})-({round(r * 1000 / w)},{round(b * 1000 / h)})"
 
-    def _system(self, task: str, history: list[str], snap, size) -> str:
+    def _screen_context(self, snap, size) -> str:
         wins = "\n".join(
             f"  {i + 1}. '{w.title[:60]}' [{w.process}] {self._rel(w.rect, size)}"
             f"{' (minimized)' if w.minimized else ''}{' (maximized)' if w.maximized else ''}"
@@ -105,24 +125,8 @@ class Agent:
         els = "\n".join(
             f"  [{e.id}] {e.control_type} '{e.name}' center "
             f"({round(e.center[0] * 1000 / size[0])},{round(e.center[1] * 1000 / size[1])})" for e in snap.elements)
-        return (
-            f"You control a Windows PC. Task: {task}\nDo exactly ONE action per step, then you will get a new "
-            "screenshot. Reply with one valid JSON object, for example "
-            '{"thought":"...","action":"click","x":<x of the element>,"y":<y of the element>,"element":0,"text":"","keys":[],"target":"<element name>"} or '
-            '{"thought":"...","action":"type","x":0,"y":0,"element":0,"text":"<text to type>","keys":[],"target":"<focused field>"} or '
-            '{"thought":"...","action":"hotkey","x":0,"y":0,"element":0,"text":"","keys":["ctrl","l"],"target":"<what it affects>"}. '
-            "Look at the screenshot carefully: x,y must point at the actual element you see. Typing goes into the "
-            "currently focused field, so click a field before typing into it. "
-            "For a website, open it in a new tab with ctrl+t or the address bar; do not switch to or close the "
-            "user's other tabs unless asked. "
-            "action is one of click, double_click, right_click, type, hotkey, scroll, wait, done, fail. "
-            "x and y are 0-1000 relative to the screenshot. If the element you need is in the numbered list below, "
-            'you may answer its number as "element" (and x=0,y=0) instead of coordinates; otherwise use "element":0. '
-            "Ending typed text with \\n presses Enter. Say done when the task is complete; fail if stuck or a "
-            "sign-in/password page appears.\n"
-            f"Open windows (top first, coordinates 0-1000):\n{wins or '  (none)'}\n"
-            f"Clickable elements of the focused window:\n{els or '  (none)'}\n"
-            f"Previous actions (oldest first): {history[-12:]}")
+        return (f"Open windows in NOW (top first, coordinates 0-1000):\n{wins or '  (none)'}\n"
+                f"Clickable elements of the focused window in NOW:\n{els or '  (none)'}")
 
     @staticmethod
     def _png_b64(img: Image.Image) -> str:
@@ -160,7 +164,7 @@ class Agent:
                 from .world import World
                 self.world, self._owns_world = World().start(), True
             subgoals = planner.plan(self.llm, command)
-            self.events.emit("plan", steps=subgoals or [command], current=0)
+            self.events.emit("plan", steps=subgoals.copy() or [command], current=0)
             context = extra_context(subgoals) if callable(extra_context) else extra_context
             ok, reason = self._steps(command, said, subgoals, records, start, context)
         except Exception as e:  # LLMError carries a Turkish `message`
@@ -176,15 +180,17 @@ class Agent:
                     "\". Use whatever is already open; use desktop apps (e.g. via the taskbar or Start search) when "
                     "the user names an app, and the browser only for websites. Do what the user asked, step by step. "
                     "Say done when finished.")
-        sg, history = 0, []
-        prev_frame, pending, last_sig, same, blocked = None, None, None, 0, 0
+        sg, history = 0, deque(maxlen=10)
+        prev_frame, prev_image, pending = None, None, None
+        missed: dict[int, str] = {}
+        policy_blocks = 0
         last_typed = ""
 
         def cur_task() -> str:
             if not subgoals:
                 return taskbase
             return (taskbase + f"\nOverall plan: {subgoals}\nYou are on sub-goal {sg + 1}/{len(subgoals)}: "
-                    f"\"{subgoals[sg]}\". Do only this sub-goal now; say done when THIS sub-goal is complete.")
+                    f"\"{subgoals[sg]}\". Say done when this sub-goal is complete, or replan if the screen calls for it.")
 
         for index in range(1, self.settings.max_steps + 1):
             while not self._resume.wait(0.2):  # paused between steps
@@ -202,45 +208,86 @@ class Agent:
                 snap.frame.save(f"{d}_step{index:02d}_age{int((time.time() - snap.frame_ts) * 1000)}ms.jpg", quality=80)
             size = snap.frame.size
             img = snap.frame.resize(SENT, Image.Resampling.LANCZOS) if snap.frame.size != SENT else snap.frame
+            now_image = self._png_b64(img)
+            missed.pop(index - 9, None)
             if pending is not None:
-                changed = prev_frame is None or screen.changed(prev_frame, snap.frame)
-                history.append(pending + (" -> screen changed" if changed else " -> NO visible change"))
-                if records:
-                    records[-1].screen_changed = changed
-                if changed:
-                    same = 0
-                elif same >= 1:
-                    history.append("warning: repeating the same action does nothing; choose a different action or element")
-                pending = None
-            prev_frame = snap.frame
-            system = self._system(cur_task(), history, snap, size)
+                previous = records[-1]
+                previous.screen_changed = screen.changed(prev_frame, snap.frame)
+                result = "screen changed" if previous.screen_changed else "no visible change"
+                pending += f" | result: {result}"
+                if not previous.screen_changed:
+                    missed[previous.index] = pending
+            recent = records[-8:]
+            last_input = next((r for r in reversed(recent) if r.action and r.action.kind != "wait"
+                               and r.screen_changed is not None), None)
+            misses = []
+            if last_input:
+                sig = _signature(last_input.action)
+                for r in reversed(recent):
+                    if r.screen_changed is None or _signature(r.action) != sig:
+                        continue
+                    if r.index not in missed:
+                        break
+                    misses.append(missed[r.index])
+            context = [cur_task(), self._screen_context(snap, size)]
             if extra_context:
-                system += "\n" + extra_context
+                context.append(extra_context)
+            lines = list(history)
+            if pending is not None:
+                lines.append(pending + " | model saw: assess this in observation")
+            if lines:
+                context.append("Previous actions (oldest first):\n" + "\n".join(lines[-10:]))
+            if len(misses) >= 2:
+                context.append(
+                    "REFLECT\nYour last actions did not achieve their expectation: " + "\n".join(reversed(misses)) +
+                    "\nStop and look at the NOW image. Why didn't it work? What would a person do instead "
+                    "(e.g. Start search with the win key, a keyboard shortcut, alt+tab, choosing a preview thumbnail, "
+                    "closing an obstacle)? Choose a different action.")
+            parts = []
+            for label, encoded in (("BEFORE your last action", prev_image), ("NOW", now_image)):
+                if encoded is not None:
+                    parts.extend([{"type": "text", "text": label},
+                                  {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}}])
+            parts.append({"type": "text", "text": "\n".join(context)})
             messages = [
-                {"role": "system", "content": system},
-                {"role": "user", "content": [
-                    {"type": "image_url", "image_url": {"url": "data:image/png;base64," + self._png_b64(img)}},
-                    {"type": "text", "text": cur_task()}]},
+                {"role": "system", "content": SYSTEM},
+                {"role": "user", "content": parts},
             ]
             t = time.perf_counter()
-            raw, _timings = self.llm.chat(messages, schema=actions.SCHEMA, max_tokens=256)
+            raw, _timings = self.llm.chat(messages, schema=actions.SCHEMA, max_tokens=512)
             lat = (time.perf_counter() - t) * 1000
             if self._stop.is_set():
                 return False, STOPPED
-            action = actions.parse_action(raw, profile)
+            action, observation, expectation, met = actions.parse_step(raw, profile)
+            if pending is not None:
+                line = pending + f" | model saw: {observation or '(no observation)'}"
+                history.append(line)
+                if met is False or (met is None and not previous.screen_changed):
+                    missed[previous.index] = line
+                else:
+                    missed.pop(previous.index, None)
+                pending = None
             status, why, screen_xy = "executed", "", None
+            policy_block = False
 
             def rec(st="executed"):
                 records.append(StepRecord(index, raw, action, st, why, lat, None, sg))
 
             if action is None:
                 status, why = "blocked", "unparseable action"
+            elif action.kind == "replan":
+                rec()
+                subgoals[:] = json.loads(action.text)
+                sg, policy_blocks = 0, 0
+                history.append(f"step {index}: replanned remaining goals: {subgoals}")
+                self.events.emit("plan", steps=subgoals.copy(), current=sg)
+                continue
             elif action.kind == "done" and subgoals and sg < len(subgoals) - 1:
-                history.append(f"sub-goal {sg + 1} done: {subgoals[sg]}")
+                history.append(f"step {index}: sub-goal {sg + 1} done: {subgoals[sg]}")
+                rec()
                 sg += 1
-                last_sig, same = None, 0
-                self.events.emit("plan", steps=subgoals, current=sg)
-                rec("executed")
+                policy_blocks = 0
+                self.events.emit("plan", steps=subgoals.copy(), current=sg)
                 continue
             elif action.kind in ("done", "fail"):
                 rec("executed")
@@ -261,15 +308,13 @@ class Agent:
                     elif (action.x is not None and action.y is not None and 0 <= action.x <= 1000
                           and 0 <= action.y <= 1000 and (action.kind in actions.POINTER or (action.x and action.y))):
                         screen_xy = actions.map_point(action.x, action.y, profile, SENT, size)
-                if status != "blocked" and action.kind != "wait":
-                    sig = _signature(action)
-                    if sum(step.subgoal == sg and step.action is not None and _signature(step.action) == sig
-                           for step in records[-5:]) >= 2:
-                        status, why = "blocked", REPEATED
                 if status != "blocked":
                     verdict = policy.check(action, policy.PolicyContext(said, last_typed, self.is_dialog()))
                     if verdict.kind == "block":
                         status, why = "blocked", verdict.reason
+                        policy_block = True
+                    elif action.kind != "wait" and self._dead_loop(action, records[-7:]):
+                        status, why = "blocked", REPEATED
                     elif verdict.kind in ("confirm", "confirm_text"):
                         if verdict.kind == "confirm":
                             okc = self._ask("action", self._label(action), None)
@@ -281,20 +326,15 @@ class Agent:
                             status = "confirmed"
                         else:
                             status, why = "declined", "user declined: " + (verdict.reason or action.target)
-                    if status in ("executed", "confirmed"):
-                        sig = _signature(action)
-                        same = same + 1 if sig == last_sig else 0
-                        last_sig = sig
-
             if status in ("blocked", "declined"):
-                records.append(StepRecord(index, raw, action, status, why, lat, None, sg))
-                history.append(f"{status}: {why}")
-                blocked = blocked + 1 if status == "blocked" else 0
-                if blocked >= 3:
+                rec(status)
+                history.append(f"step {index}: {status}: {why}")
+                policy_blocks = policy_blocks + 1 if policy_block else 0
+                if policy_blocks >= 3:
                     return False, "Üst üste 3 engellenen eylem"
                 continue
 
-            blocked = 0
+            policy_blocks = 0
             if self._stop.is_set():
                 return False, STOPPED
             if action.kind == "type":
@@ -302,12 +342,19 @@ class Agent:
             self.events.emit("step", index=index, label=self._label(action),
                              target={"x": screen_xy[0], "y": screen_xy[1]} if screen_xy else None)
             self.execute(action, screen_xy)
-            records.append(StepRecord(index, raw, action, status, why, lat, None, sg))
-            pending = f"step {index}: {self._describe(action)} on '{action.target}'"
+            rec(status)
+            prev_frame, prev_image = snap.frame, now_image
+            pending = f"step {index}: {self._describe(action)} on '{action.target}' | expected: {expectation}"
             enter = action.kind == "hotkey" and "enter" in action.keys or (
                 action.kind == "type" and executor.should_press_enter(action))
             self._settle(enter, screen_xy)
         return False, "Adım sınırı aşıldı"
+
+    @staticmethod
+    def _dead_loop(action: Action, recent: list[StepRecord]) -> bool:
+        sig = _signature(action)
+        return sum(r.action is not None and (r.status in ("executed", "confirmed") or r.reason == REPEATED)
+                   and _signature(r.action) == sig for r in recent) >= 4
 
     def _settle(self, enter: bool, screen_xy) -> None:
         """Wait until the screen stops changing after an action (window opening, page loading).

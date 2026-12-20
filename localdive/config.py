@@ -26,7 +26,7 @@ class Settings:
     confirm_timeout_s: int = 8
     idle_hide_s: int = 10
     auto_mini_s: int = 4
-    max_steps: int = 25
+    max_steps: int = 40
     languages: tuple[str, ...] = ("tr", "en")
 
     @property

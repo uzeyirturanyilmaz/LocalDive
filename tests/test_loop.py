@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 
 from localdive.agent import executor
-from localdive.agent.loop import STOPPED, Agent
+from localdive.agent.loop import REPEATED, STOPPED, Agent
 from localdive.agent.types import Action
 from localdive.agent.uia import Element
 from localdive.agent.world import Snapshot, WindowInfo
@@ -15,7 +15,8 @@ from localdive.config import load_settings
 
 
 def act(kind, **kw):
-    d = {"thought": "t", "action": kind, "x": 0, "y": 0, "element": 0, "text": "", "keys": [], "target": ""}
+    d = {"thought": "t", "observation": "Same screen", "expectation": "Menu appears", "action": kind,
+         "x": 0, "y": 0, "element": 0, "text": "", "keys": [], "target": ""}
     d.update(kw)
     return json.dumps(d)
 
@@ -71,14 +72,23 @@ def make(script, world=None, execute=None, subgoals=("a", "b"), on_call=None, di
     return agent, sink, calls
 
 
-def test_loop_repeat_and_subgoals():
-    script = [act("click", x=500, y=500, target="Ara")] * 3 + [act("done"), act("hotkey", keys=["ctrl", "l"]),
-                                                               act("done")]
+def prompt(agent, step):
+    return agent.llm.messages[step - 1][1]["content"][-1]["text"]
+
+
+def test_reflection_nudge_instead_of_block():
+    click = act("click", x=500, y=500, target="Ara")
+    script = [click, click, click, act("hotkey", keys=["win"]), act("done"), act("click", x=100, y=100), act("done")]
     agent, sink, calls = make(script)
     res = agent.run("a ve b yap", "a ve b yap")
     assert res.ok and res.reason == "Tamamlandı"
-    assert len(calls) == 3  # 2 clicks + 1 hotkey; the 3rd identical click was blocked
-    assert [r.status for r in res.steps][:3] == ["executed", "executed", "blocked"]
+    assert [a.kind for a, _ in calls] == ["click", "click", "click", "hotkey", "click"]
+    assert all(r.status == "executed" for r in res.steps)
+    assert "REFLECT" not in prompt(agent, 2)
+    assert "REFLECT\nYour last actions did not achieve their expectation:" in prompt(agent, 3)
+    assert ("step 1: click at (500,500) on 'Ara' | expected: Menu appears | result: no visible change"
+            " | model saw: Same screen") in prompt(agent, 3)
+    assert "REFLECT" not in prompt(agent, 5)
     assert calls[0][1] == (960, 540)
     t = sink.types()
     assert t.index("plan") < t.index("step") < t.index("done") and t[-1] == "done"
@@ -86,11 +96,12 @@ def test_loop_repeat_and_subgoals():
 
 
 @pytest.mark.parametrize("element", [0, 1])
-def test_loop_blocks_toggle_on_changing_screen(element):
+def test_dead_loop_hard_block(element):
     world = FakeWorld(elements=[Element(1, "Spotify", "Button", (100, 200, 300, 260))])
     click = act("click", element=element, x=500, y=500, target="Spotify")
     same_click = act("click", element=element, x=800 if element else 499, y=500, target="Spotify")
-    script = [click, act("wait"), same_click, act("wait"), click, act("done"), click, act("done")]
+    script = [click, act("wait"), same_click, act("wait"), click, act("wait"), same_click, click, click, click,
+              act("hotkey", keys=["win"]), act("done")]
     executed = []
 
     def execute(action, xy):
@@ -98,17 +109,66 @@ def test_loop_blocks_toggle_on_changing_screen(element):
             executed.append(xy)
             world.img = Image.new("RGB", world.img.size, "white" if len(executed) % 2 else "black")
 
-    agent, _, _ = make(script, world=world, execute=execute)
+    agent, _, _ = make(script, world=world, execute=execute, subgoals=())
     result = agent.run("Spotify aç")
-    assert result.ok and len(executed) == 3
+    assert result.ok and len(executed) == 4
     assert result.steps[0].screen_changed and result.steps[2].screen_changed
-    blocked = result.steps[4]
-    hint = "Aynı işlem tekrar ediyor; pencere zaten açık olabilir, başka bir yol dene"
-    assert (blocked.status, blocked.reason) == ("blocked", hint)
-    prompt = agent.llm.messages[5][0]["content"]
-    assert hint in prompt
-    assert "new tab with ctrl+t" in prompt and "user's other tabs unless asked" in prompt
-    assert result.steps[6].status == "executed"
+    assert all(r.status == "executed" for r in result.steps[:7])
+    assert all((r.status, r.reason) == ("blocked", REPEATED) for r in result.steps[7:10])
+    assert REPEATED in prompt(agent, 9)
+
+
+def test_two_images_after_first_step():
+    world = FakeWorld()
+
+    def execute(action, xy):
+        world.img = Image.new("RGB", world.img.size, "white")
+
+    agent, _, _ = make([act("click"), act("done")], world=world, execute=execute, subgoals=())
+    result = agent.run("x")
+    first, second = [message[1]["content"] for message in agent.llm.messages]
+    assert result.ok and result.steps[0].screen_changed
+    assert [part["type"] for part in first] == ["text", "image_url", "text"]
+    assert [part["type"] for part in second] == ["text", "image_url", "text", "image_url", "text"]
+    assert first[0]["text"] == second[2]["text"] == "NOW"
+    assert second[0]["text"] == "BEFORE your last action"
+    assert second[1] == first[1] and second[3] != first[1]
+
+
+def test_reflection_uses_model_observation_when_screen_changes():
+    world = FakeWorld()
+
+    def execute(action, xy):
+        if action.kind == "click":
+            color = "black" if world.img.getpixel((0, 0))[0] else "white"
+            world.img = Image.new("RGB", world.img.size, color)
+
+    click = act("click", previous_expectation_met=False, observation="The dialog still blocks the menu")
+    script = [click, click, act("wait", previous_expectation_met=False, observation="The dialog is still open"),
+              act("done")]
+    agent, _, _ = make(script, world=world, execute=execute, subgoals=())
+    result = agent.run("x")
+    assert result.ok and all(r.screen_changed for r in result.steps[:2])
+    assert "REFLECT" in prompt(agent, 4)
+    assert "result: screen changed | model saw: The dialog is still open" in prompt(agent, 4)
+
+
+def test_history_keeps_last_ten_steps():
+    agent, _, _ = make([act("wait")] * 11 + [act("done")], subgoals=())
+    assert agent.run("x").ok
+    lines = [line for line in prompt(agent, 12).splitlines() if line.startswith("step ")]
+    assert len(lines) == 10 and lines[0].startswith("step 2:") and lines[-1].startswith("step 11:")
+
+
+def test_replan_emits_plan():
+    plan = ["Başlat'ta ara", "Not Defteri'ni aç"]
+    agent, sink, calls = make([act("done"), act("replan", plan=plan), act("hotkey", keys=["win"]),
+                               act("done"), act("done")])
+    result = agent.run("Not Defteri'ni aç")
+    assert result.ok and result.plan == plan and len(calls) == 1
+    assert [(p["steps"], p["current"]) for t, p in sink.events if t == "plan"] == [
+        (["a", "b"], 0), (["a", "b"], 1), (plan, 0), (plan, 1)]
+    assert f'sub-goal 1/2: "{plan[0]}"' in prompt(agent, 3)
 
 
 def test_loop_stop_midrun():
@@ -131,8 +191,7 @@ def test_loop_element_click_uses_rect_center():
     agent, _, calls = make([act("click", element=1, target="Ara"), act("done"), act("done")], world=world)
     agent.run("x", "x")
     assert calls[0][1] == (200, 230)
-    prompt = agent.llm.messages[0][0]["content"]
-    assert "[1] Edit 'Ara'" in prompt and "Notepad" in prompt
+    assert "[1] Edit 'Ara'" in prompt(agent, 1) and "Notepad" in prompt(agent, 1)
 
 
 def test_loop_unknown_element_blocked():
@@ -187,10 +246,17 @@ def test_loop_llm_error_reports_and_ends():
     assert "error" in sink.types() and sink.types()[-1] == "done"
 
 
-def test_loop_three_unparseable_ends():
-    agent, _, _ = make(["garbage"] * 5)
+def test_loop_three_unparseable_can_recover():
+    agent, _, _ = make(["garbage"] * 3 + [act("done")], subgoals=())
     res = agent.run("x", "x")
-    assert not res.ok and "3" in res.reason
+    assert res.ok and [r.status for r in res.steps] == ["blocked", "blocked", "blocked", "executed"]
+
+
+def test_loop_three_policy_blocks_end():
+    agent, _, calls = make([act("click", x=-1)] * 3)
+    res = agent.run("x", "x")
+    assert not res.ok and "3" in res.reason and not calls
+    assert [r.reason for r in res.steps] == ["coordinates out of range"] * 3
 
 
 def test_loop_max_steps():

@@ -1,25 +1,55 @@
-from localdive.agent.actions import SCHEMA, map_point, parse_action
+import json
+
+import pytest
+
+from localdive.agent.actions import SCHEMA, map_point, parse_action, parse_step
+
+
+def response(kind, **fields):
+    return json.dumps({"action": kind, "observation": "Menü kapalı", "expectation": "Menü açılır", **fields})
 
 
 def test_parse_json_basic():
-    a = parse_action('{"action":"wait"}', "qwen3_rel1000")
+    a, observation, expectation, met = parse_step(response("wait", thought="Bekle", previous_expectation_met=False),
+                                                  "qwen3_rel1000")
     assert a.kind == "wait"
+    assert a.thought == "Bekle"
+    assert (observation, expectation, met) == ("Menü kapalı", "Menü açılır", False)
+
+
+@pytest.mark.parametrize("field", ["observation", "expectation"])
+def test_observe_and_expect_are_required_strings(field):
+    assert field in SCHEMA["required"] and SCHEMA["properties"][field] == {"type": "string"}
+    assert parse_action(response("wait", **{field: 1}), "qwen3_rel1000") is None
+    step = json.loads(response("wait"))
+    del step[field]
+    assert parse_action(json.dumps(step), "qwen3_rel1000") is None
+
+
+def test_schema_and_parse_replan():
+    assert "replan" in SCHEMA["properties"]["action"]["enum"]
+    assert SCHEMA["properties"]["plan"]["items"] == {"type": "string"}
+    plan = ["Başlat'ı aç", "Not Defteri'ni bul"]
+    a = parse_action(response("replan", plan=plan), "qwen3_rel1000")
+    assert a.kind == "replan" and json.loads(a.text) == plan
+    for invalid in (None, [], "open Start", [1], [" "]):
+        assert parse_action(response("replan", plan=invalid), "qwen3_rel1000") is None
 
 
 def test_parse_json_click_needs_coords_or_element():
-    assert parse_action('{"action":"click"}', "qwen3_rel1000") is None
-    a = parse_action('{"action":"click","x":10,"y":20,"target":"Ara"}', "qwen3_rel1000")
+    assert parse_action(response("click"), "qwen3_rel1000") is None
+    a = parse_action(response("click", x=10, y=20, target="Ara"), "qwen3_rel1000")
     assert (a.x, a.y, a.target) == (10, 20, "Ara")
-    b = parse_action('{"action":"click","x":0,"y":0,"element":7}', "qwen3_rel1000")
+    b = parse_action(response("click", x=0, y=0, element=7), "qwen3_rel1000")
     assert b.element == 7
-    assert parse_action('{"action":"click","x":5,"y":5,"element":0}', "qwen3_rel1000").element is None
+    assert parse_action(response("click", x=5, y=5, element=0), "qwen3_rel1000").element is None
 
 
 def test_parse_keys_string_and_garbage():
-    a = parse_action('noise {"action":"hotkey","keys":"Ctrl+L"} tail', "qwen3_rel1000")
+    a = parse_action(f'noise {response("hotkey", keys="Ctrl+L")} tail', "qwen3_rel1000")
     assert a.keys == ["ctrl", "l"]
     assert parse_action("nonsense", "qwen3_rel1000") is None
-    assert parse_action('{"action":"explode"}', "qwen3_rel1000") is None
+    assert parse_action(response("explode"), "qwen3_rel1000") is None
 
 
 def test_parse_uitars():

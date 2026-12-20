@@ -6,14 +6,18 @@ import re
 
 from .types import Action
 
-KINDS = ["click", "double_click", "right_click", "type", "hotkey", "scroll", "wait", "done", "fail"]
+KINDS = ["click", "double_click", "right_click", "type", "hotkey", "scroll", "wait", "replan", "done", "fail"]
 POINTER = ("click", "double_click", "right_click")
 
 SCHEMA = {
     "type": "object",
     "properties": {
         "thought": {"type": "string"},
+        "observation": {"type": "string"},
+        "expectation": {"type": "string"},
+        "previous_expectation_met": {"type": "boolean"},
         "action": {"type": "string", "enum": KINDS},
+        "plan": {"type": "array", "items": {"type": "string"}, "minItems": 1},
         "x": {"type": "integer"}, "y": {"type": "integer"},
         "element": {"type": "integer"},
         "text": {"type": "string"},
@@ -21,7 +25,7 @@ SCHEMA = {
         "direction": {"type": "string", "enum": ["up", "down"]},
         "target": {"type": "string"},
     },
-    "required": ["thought", "action", "x", "y", "element", "text", "keys", "target"],
+    "required": ["thought", "observation", "expectation", "action", "x", "y", "element", "text", "keys", "target"],
 }
 
 
@@ -53,25 +57,47 @@ def _parse_uitars(raw: str) -> Action | None:
 
 
 def parse_action(raw: str, profile: str) -> Action | None:
+    return parse_step(raw, profile)[0]
+
+
+def parse_step(raw: str, profile: str) -> tuple[Action | None, str, str, bool | None]:
     if profile == "uitars15":
-        return _parse_uitars(raw)
+        return _parse_uitars(raw), "", "", None
     try:
         a = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])
-    except Exception:
-        return None
-    if not isinstance(a, dict) or a.get("action") not in KINDS:
-        return None
+    except json.JSONDecodeError:
+        return None, "", "", None
+    if not isinstance(a, dict) or not all(isinstance(a.get(key), str) for key in ("observation", "expectation")):
+        return None, "", "", None
+    met = a.get("previous_expectation_met")
+    feedback = (a["observation"], a["expectation"], met if isinstance(met, bool) else None)
+    kind = a.get("action")
+    if kind not in KINDS:
+        return (None, *feedback)
+    action = _json_action(a, kind)
+    return (action, *feedback)
+
+
+def _json_action(a: dict, kind: str) -> Action | None:
+    text = str(a.get("text") or "")
+    if kind == "replan":
+        plan = a.get("plan")
+        if not isinstance(plan, list) or not plan or not all(isinstance(g, str) and g.strip() for g in plan):
+            return None
+        return Action(kind, text=json.dumps([g.strip() for g in plan], ensure_ascii=False),
+                      thought=str(a.get("thought") or ""))
     keys = a.get("keys") or []
     if isinstance(keys, str):
         keys = re.split(r"[+\s]+", keys)
+    if not isinstance(keys, list):
+        return None
     keys = [str(k).strip().lower() for k in keys if str(k).strip()]
     x, y, el = _int(a.get("x")), _int(a.get("y")), _int(a.get("element"))
     if el is not None and el <= 0:
         el = None
-    kind = a["action"]
     if kind in POINTER and el is None and (x is None or y is None):
         return None
-    return Action(kind=kind, x=x, y=y, text=str(a.get("text") or ""), keys=keys,
+    return Action(kind=kind, x=x, y=y, text=text, keys=keys,
                   direction=str(a.get("direction") or ""), target=str(a.get("target") or ""),
                   thought=str(a.get("thought") or ""), element=el)
 
