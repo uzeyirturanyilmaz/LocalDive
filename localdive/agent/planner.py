@@ -28,16 +28,16 @@ PLAN_SCHEMA = {"type": "object", "properties": {
     "required": ["subgoals"]}
 
 PROMPT = (
-    "Draft short, ordered sub-goals for a Windows desktop agent to revise as needed after seeing the screen. "
+    "Create sub-goals only for actions the user explicitly asked, in order. Never add unasked steps such as check, pause, play, open page, verify, or follow the state. Do not repeat actions listed as done. If one action remains, return one sub-goal. "
     "Use the apps the user names and omit verification-only steps. Write each sub-goal in Turkish, at most "
     "10 words, no repetition. Anything the user wants typed, searched or sent must stay in the user's original "
     "words and language, in single quotes (e.g. search 'the last of us gameplay', type 'merhaba'). "
     "Reply as JSON {\"subgoals\":[...]}.\nCommand: ")
 
 
-def plan(llm, command: str) -> list[str]:
+def plan(llm, command: str, done: str = "") -> list[str]:
     try:
-        content, _ = llm.chat([{"role": "user", "content": PROMPT + command}], schema=PLAN_SCHEMA,
+        content, _ = llm.chat([{"role": "user", "content": PROMPT + command + "\nDone: " + done}], schema=PLAN_SCHEMA,
                               max_tokens=500, timeout=60)
         goals = json.loads(content)["subgoals"]
         return [str(g).strip() for g in goals if str(g).strip()][:8]

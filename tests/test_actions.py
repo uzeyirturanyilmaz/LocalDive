@@ -19,7 +19,9 @@ def test_parse_json_basic():
 
 @pytest.mark.parametrize("field", ["observation", "expectation"])
 def test_observe_and_expect_are_required_strings(field):
-    assert field in SCHEMA["required"] and SCHEMA["properties"][field] == {"type": "string"}
+    prop = SCHEMA["properties"][field]
+    assert field in SCHEMA["required"] and prop["type"] == "string"
+    assert 0 < prop["maxLength"] <= 200  # keeps each step short: unbounded fields cost ~2.5 s per step
     assert parse_action(response("wait", **{field: 1}), "qwen3_rel1000") is None
     step = json.loads(response("wait"))
     del step[field]

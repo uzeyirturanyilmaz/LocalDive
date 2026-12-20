@@ -12,9 +12,11 @@ POINTER = ("click", "double_click", "right_click")
 SCHEMA = {
     "type": "object",
     "properties": {
-        "thought": {"type": "string"},
-        "observation": {"type": "string"},
-        "expectation": {"type": "string"},
+        # Length caps keep each step to roughly 100 generated tokens: unbounded fields made the 8B model
+        # write ~230 tokens (2.5 s) per step.
+        "thought": {"type": "string", "maxLength": 120},
+        "observation": {"type": "string", "maxLength": 90},
+        "expectation": {"type": "string", "maxLength": 60},
         "previous_expectation_met": {"type": "boolean"},
         "action": {"type": "string", "enum": KINDS},
         "plan": {"type": "array", "items": {"type": "string"}, "minItems": 1},
@@ -23,7 +25,7 @@ SCHEMA = {
         "text": {"type": "string"},
         "keys": {"type": "array", "items": {"type": "string"}},
         "direction": {"type": "string", "enum": ["up", "down"]},
-        "target": {"type": "string"},
+        "target": {"type": "string", "maxLength": 60},
     },
     "required": ["thought", "observation", "expectation", "action", "x", "y", "element", "text", "keys", "target"],
 }

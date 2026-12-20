@@ -7,6 +7,8 @@ import json
 import os
 import subprocess
 import unicodedata
+import winreg
+from functools import lru_cache
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -126,3 +128,25 @@ def focus(window) -> bool:
     except Exception:
         pass
     return False
+
+
+def browser_name(prog_id: str) -> str | None:
+    if prog_id == "ChromeHTML": return "Google Chrome"
+    if prog_id == "BraveHTML": return "Brave"
+    if prog_id == "MSEdgeHTM": return "Microsoft Edge"
+    if prog_id.startswith("FirefoxURL"): return "Firefox"
+    if prog_id == "OperaStable": return "Opera"
+    return None
+
+
+@lru_cache(maxsize=1)
+def default_browser() -> str | None:
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice")
+        try:
+            prog_id, _ = winreg.QueryValueEx(key, "ProgId")
+        finally:
+            winreg.CloseKey(key)
+        return browser_name(prog_id)
+    except OSError:
+        return None

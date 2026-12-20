@@ -150,6 +150,7 @@ def route(text: str, llm, context: dict) -> Route:
             "Classify this Turkish or English utterance. Chat is small talk; question is information "
             "or creative writing for the conversation; task requests an action on the computer. "
             "For tasks preserve the original goal and literal wording in task_text. "
+            "Stopping or pausing music is media play_pause, not mute. A browser request without a name ('tarayıcı', 'browser') means default_browser. "
             "Select only listed tools with {name, args}. Set needs_vision if tools alone cannot "
             "finish the whole task. If the user wants newly composed text written into an app, "
             "use task with creative=true, and leave the text argument of type_text empty. "
@@ -168,7 +169,7 @@ def route(text: str, llm, context: dict) -> Route:
         {"role": "user", "content": json.dumps(
             {"text": text, "foreground_title": context.get("foreground_title", ""),
              "foreground_app": context.get("foreground_app", ""),
-             "previous_command": context.get("previous_command", ""), "tools": TOOL_SPECS},
+             "previous_command": context.get("previous_command", ""), "default_browser": context.get("default_browser"), "tools": TOOL_SPECS},
             ensure_ascii=False,
         )},
     ], schema=SCHEMA)
@@ -201,6 +202,9 @@ def route(text: str, llm, context: dict) -> Route:
         # Typing chosen blind put the command itself into Chrome ("Gizli sekme aç.") and mixed text
         # into ChatGPT; the vision agent types after it has seen where the field is.
         calls = [c for c in calls if c["name"] != "type_text"]
+        needs_vision = True
+    if intent == "task" and valid_calls and any(c["name"] == "media" for c in calls) and len(calls) > 1:
+        calls = [c for c in calls if c["name"] != "media"]
         needs_vision = True
     return Route(intent, reply, calls if intent == "task" and valid_calls else [],
                  needs_vision,

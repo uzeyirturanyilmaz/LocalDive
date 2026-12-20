@@ -27,7 +27,8 @@ REPEATED = "Aynı eylem son 8 adımda 5 kez önerildi. Başka bir yol dene."
 KNOWLEDGE = ("Useful facts: Chrome/Edge private (incognito, 'gizli') window = ctrl+shift+n; new tab = ctrl+t "
              "(ctrl+shift+t only reopens a closed tab); address bar = ctrl+l; "
              "web_search with site 'spotify' opens the Spotify app's search results for a song or artist; "
-             "Windows Start search = win, then type the app name, then enter.")
+             "Windows Start search = win, then type the app name, then enter. In Spotify search results, start the top "
+             "result with its own green play button, not the play/pause button in the bottom player bar.")
 STUCK_LIMIT = 4
 STUCK = "Ajan takıldı: üst üste 4 adım uygulanamadı"
 VERIFY_SCHEMA = {
@@ -35,7 +36,8 @@ VERIFY_SCHEMA = {
     "properties": {"complete": {"type": "boolean"}, "evidence": {"type": "string"}},
     "required": ["complete", "evidence"],
 }
-SYSTEM = """You control a Windows PC. Reply with one JSON action per step.
+SYSTEM = """You control a Windows PC. Reply with one JSON action per step. Be brief: thought, observation and
+expectation are one short sentence each.
 In observation, describe NOW and whether the last action produced its expected effect. Set previous_expectation_met when you can tell.
 Use thought to reason about what to do and expectation to describe the visible result you expect.
 Use NOW for coordinates (0–1000 relative to the image) and element IDs. Set element to 0 when using coordinates.
@@ -78,6 +80,10 @@ def _parse_step(raw, profile):
     return None, *feedback
 
 
+class _Stopped(Exception):
+    """Raised out of a model call when the user stops the run."""
+
+
 def _tool_call(call):
     if isinstance(call, dict) and isinstance(call.get("name"), str) and isinstance(call.get("args"), dict):
         return call["name"], call["args"]
@@ -116,6 +122,7 @@ class Agent:
         self.is_dialog = is_dialog or uia.is_dialog_foreground
         self.sleep = sleep or time.sleep
         self._stop = threading.Event()
+        self._task_app: str | None = None  # process of the app this command works in
         self._resume = threading.Event()
         self._resume.set()
         self._confirms: dict[str, tuple[threading.Event, list]] = {}
@@ -194,11 +201,86 @@ class Agent:
         img.save(buf, format="PNG")
         return base64.b64encode(buf.getvalue()).decode()
 
+    def _chat(self, messages, **kwargs):
+        """llm.chat that returns at once when the user stops: a step's model call takes 1-4 s, and
+        waiting for it made "Durdur" feel ignored (pressed three times). The abandoned request
+        finishes in the background."""
+        box: dict = {}
+
+        def call():
+            try:
+                box["value"] = self.llm.chat(messages, **kwargs)
+            except BaseException as e:  # re-raised on the agent thread
+                box["error"] = e
+
+        worker = threading.Thread(target=call, daemon=True, name="agent-llm")
+        worker.start()
+        while worker.is_alive():
+            worker.join(0.05)
+            if self._stop.is_set():
+                raise _Stopped()
+        if "error" in box:
+            raise box["error"]
+        return box["value"]
+
+    # ------------------------------------------------------------------ task window
+    def begin_command(self) -> None:
+        """A new user command: forget which app the previous one worked in."""
+        self._task_app = None
+
+    def _note_task_window(self) -> None:
+        """Right after one of our own actions settles, the app in front is the one this task works in."""
+        try:
+            snap = self.world.snapshot()
+        except Exception:
+            return
+        front = next((w for w in snap.windows if w.focused), None)
+        if front is not None and front.process:
+            self._task_app = front.process.casefold()
+
+    def _bring_forward(self, window) -> bool:
+        try:
+            from ..tools import apps
+            ok = apps.focus(window)
+        except Exception:
+            return False
+        if ok:
+            self.events.emit("step", index=0, label=f"Öne getir: {window.title[:40]}", target=None)
+            self.sleep(0.4)
+        return ok
+
+    def _restore_window(self, seen) -> None:
+        """The user may switch windows while the model is thinking. The click was planned on `seen`, so
+        bring it back first; otherwise the click lands on whatever the user is looking at."""
+        if seen is None:
+            return
+        try:
+            snap = self.world.snapshot()
+        except Exception:
+            return
+        front = next((w for w in snap.windows if w.focused), None)
+        if front is not None and front.hwnd != seen.hwnd:
+            target = next((w for w in snap.windows if w.hwnd == seen.hwnd), None)
+            if target is not None:
+                self._bring_forward(target)
+
+    def _keep_task_window(self, snap):
+        """If the user brought another app forward mid-run (for example to watch LocalDive work),
+        bring the task's app back before looking, so clicks never land on the other app."""
+        app = getattr(self, "_task_app", None)
+        front = next((w for w in snap.windows if w.focused), None)
+        if not app or front is None or (front.process or "").casefold() == app:
+            return snap
+        target = next((w for w in snap.windows if (w.process or "").casefold() == app), None)
+        if target is None or not self._bring_forward(target):
+            return snap
+        return self.world.snapshot()
+
     def _verify(self, task: str) -> tuple[bool, str]:
-        snap = self.world.snapshot()
+        snap = self._keep_task_window(self.world.snapshot())
         frame = snap.frame if snap.frame is not None else screen.capture()
         img = frame.resize(SENT, Image.Resampling.LANCZOS) if frame.size != SENT else frame
-        raw, _ = self.llm.chat([{"role": "user", "content": [
+        raw, _ = self._chat([{"role": "user", "content": [
             {"type": "text", "text": "NOW"},
             {"type": "image_url", "image_url": {"url": "data:image/png;base64," + self._png_b64(img)}},
             {"type": "text", "text": f"Task: {task}. Look at the screen. Is the task actually complete? "
@@ -300,10 +382,15 @@ class Agent:
             if self.world is None:
                 from .world import World
                 self.world, self._owns_world = World().start(), True
-            subgoals = (planner.plan(self.llm, command) if planner.needs_plan(command) else []) or [command]
+            # Plan from the user's own words only; hints and tool notes after the first line are context.
+            words = command.split("\n", 1)[0]
+            done = command.partition("Already done before you started: ")[2].split("\n", 1)[0]
+            subgoals = (planner.plan(self.llm, words, done) if planner.needs_plan(words) else []) or [command]
             self.events.emit("plan", steps=subgoals.copy() or [command], current=0)
             context = extra_context(subgoals) if callable(extra_context) else extra_context
             ok, reason = self._steps(command, said, subgoals, records, start, context)
+        except _Stopped:
+            ok, reason = False, STOPPED
         except Exception as e:  # LLMError carries a Turkish `message`
             msg = getattr(e, "message", None) or str(e)
             self.events.emit("error", message=msg)
@@ -322,6 +409,7 @@ class Agent:
         missed: dict[int, str] = {}
         policy_blocks = 0
         stuck = 0  # blocked/declined steps in a row, any reason
+        verify_fails = 0
         last_typed = ""
 
         def cur_task() -> str:
@@ -337,7 +425,7 @@ class Agent:
                 return False, STOPPED
             if time.monotonic() - start > WALL_CLOCK_S:
                 return False, "Süre sınırı aşıldı"
-            snap = self.world.snapshot()
+            snap = self._keep_task_window(self.world.snapshot())
             if snap.frame is None:
                 snap.frame = screen.capture()
             if os.environ.get("LOCALDIVE_DUMP_FRAMES"):  # debug: save exactly what the model sees
@@ -345,6 +433,7 @@ class Agent:
                 os.makedirs(os.path.dirname(d), exist_ok=True)
                 snap.frame.save(f"{d}_step{index:02d}_age{int((time.time() - snap.frame_ts) * 1000)}ms.jpg", quality=80)
             size = snap.frame.size
+            seen = next((w for w in snap.windows if w.focused), None)  # the window the model is looking at
             img = snap.frame.resize(SENT, Image.Resampling.LANCZOS) if snap.frame.size != SENT else snap.frame
             now_image = self._png_b64(img)
             missed.pop(index - 9, None)
@@ -392,7 +481,7 @@ class Agent:
                 {"role": "user", "content": parts},
             ]
             t = time.perf_counter()
-            raw, _timings = self.llm.chat(messages, schema=STEP_SCHEMA, max_tokens=512)
+            raw, _timings = self._chat(messages, schema=STEP_SCHEMA, max_tokens=320)
             lat = (time.perf_counter() - t) * 1000
             if self._stop.is_set():
                 return False, STOPPED
@@ -427,8 +516,15 @@ class Agent:
                 if self._stop.is_set():
                     return False, STOPPED
                 if not complete:
+                    verify_fails += 1
+                    if verify_fails >= 2 and not intermediate:
+                        # The 8B check often misreads the screen ("Brave is not open" with Brave in front);
+                        # repeating the last action then paused a song it had just started.
+                        rec()
+                        return True, f"Büyük olasılıkla tamamlandı (doğrulanamadı): {evidence}"
                     why = f"Verification failed: {evidence}"
-                    history.append(why)
+                    history.append(why + " If you are sure it is done, say done again; do not repeat an action "
+                                   "that already worked.")
                     rec("blocked")
                     continue
                 rec()
@@ -467,6 +563,7 @@ class Agent:
                     pending = f"step {index}: {why} | expected: {expectation}"
                     if name != "wait_for_window":
                         self._settle(name in ("open_url", "web_search"), None)
+                    self._note_task_window()
                 else:
                     history.append(f"step {index}: tool failed: {why}")
                 continue
@@ -541,6 +638,7 @@ class Agent:
 
             if self._stop.is_set():
                 return False, STOPPED
+            self._restore_window(seen)
             self.events.emit("step", index=index, label=self._label(action),
                              target={"x": screen_xy[0], "y": screen_xy[1]} if screen_xy else None)
             if action.kind == "type":
@@ -569,6 +667,7 @@ class Agent:
             enter = action.kind == "hotkey" and "enter" in action.keys or (
                 action.kind == "type" and executor.should_press_enter(action))
             self._settle(enter, screen_xy)
+            self._note_task_window()
         return False, "Adım sınırı aşıldı"
 
     @staticmethod

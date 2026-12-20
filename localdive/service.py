@@ -57,6 +57,14 @@ def _foreground_scope(snapshot) -> tuple[str, str | None]:
     return app, None
 
 
+def _default_browser() -> str | None:
+    try:
+        from .tools.apps import default_browser
+        return default_browser()
+    except Exception:
+        return None
+
+
 LANGUAGE_MODES = {"tr": ("tr", "en"), "en": ("en",)}
 
 
@@ -415,6 +423,9 @@ class Service:
             with self._lock:
                 if not self._cancelled.is_set():
                     self._set_state(P.DUSUNUYOR)
+            begin = getattr(self.agent, "begin_command", None)
+            if callable(begin):
+                begin()
             world = getattr(self.agent, "world", None)
             snapshot = world.snapshot() if world is not None else None
             foreground = getattr(snapshot, "foreground", None)
@@ -424,6 +435,7 @@ class Service:
                 "foreground_title": foreground.title if foreground else "",
                 "foreground_app": getattr(foreground, "process", "") if foreground else "",
                 "previous_command": self._prev_command,
+                "default_browser": _default_browser(),
             })
             if decision.intent == "task":
                 self._prev_command = cmd

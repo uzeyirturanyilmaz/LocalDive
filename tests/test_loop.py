@@ -477,3 +477,69 @@ def test_loop_repeated_unknown_element_ends_run():
     assert not res.ok and res.reason == STUCK and not calls
     assert len(res.steps) == 4
     assert "no such element" in res.steps[0].reason
+
+
+def test_second_failed_verification_finishes_instead_of_repeating():
+    agent, _, calls = make([act("click", x=500, y=500, target="Oynat"), act("done"), act("done"),
+                            act("click", x=500, y=500, target="Oynat")], subgoals=())
+    agent.llm.verification_results = [(False, "Eski şarkı çalıyor"), (False, "Arama devam ediyor")]
+    result = agent.run("En üstteki şarkıyı çal")
+    assert result.ok and result.reason.startswith("Büyük olasılıkla tamamlandı (doğrulanamadı)")
+    assert len(calls) == 1  # the click was not repeated
+
+
+def test_task_window_is_brought_back_before_looking(monkeypatch):
+    world = FakeWorld()
+    spotify = WindowInfo(2, "Spotify", "Spotify.exe", (0, 0, 800, 600), 1, False, False, False)
+    claude = WindowInfo(3, "Claude", "claude.exe", (0, 0, 800, 600), 0, False, False, True)
+    focused = []
+
+    def snapshot():
+        return Snapshot(frame=world.img, windows=world.wins, elements=[], ts=time.time())
+
+    world.snapshot = snapshot
+    world.wins = [WindowInfo(2, "Spotify", "Spotify.exe", (0, 0, 800, 600), 0, False, False, True)]
+
+    def execute(action, xy):
+        world.img = Image.new("RGB", world.img.size, "white")
+
+    def on_call(n):
+        if n == 1:  # after the first look the user switches to Claude
+            world.wins = [claude, spotify]
+
+    from localdive.tools import apps
+
+    def focus(window):
+        focused.append(window.process)
+        world.wins = [WindowInfo(2, "Spotify", "Spotify.exe", (0, 0, 800, 600), 0, False, False, True), claude]
+        return True
+
+    monkeypatch.setattr(apps, "focus", focus)
+    agent, sink, calls = make([act("click", x=500, y=500, target="Ara"), act("click", x=500, y=500, target="Oynat"),
+                               act("done")], world=world, execute=execute, subgoals=(), on_call=on_call)
+    agent.run("Spotify'da çal")
+    assert focused == ["Spotify.exe"]
+    assert ("step", {"index": 0, "label": "Öne getir: Spotify", "target": None}) in sink.events
+
+
+def test_begin_command_forgets_task_window():
+    agent, _, _ = make([])
+    agent._task_app = "spotify.exe"
+    agent.begin_command()
+    assert agent._task_app is None
+
+
+def test_stop_returns_during_a_slow_model_call():
+    release = threading.Event()
+
+    def slow(n):
+        release.wait(5)  # the model is still thinking
+
+    agent, _, calls = make([act("click", x=500, y=500, target="x")], subgoals=(), on_call=slow)
+    threading.Timer(0.2, agent.stop).start()
+    t = time.monotonic()
+    result = agent.run("x", "x")
+    took = time.monotonic() - t
+    release.set()
+    assert not result.ok and result.reason == STOPPED and not calls
+    assert took < 1.0

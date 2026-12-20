@@ -186,3 +186,21 @@ def test_needs_plan(command, expected):
 def test_spotify_search_opens_app_search():
     from localdive.tools import search_url
     assert search_url("Ahmet Kaya", "spotify") == "spotify:search:Ahmet%20Kaya"
+
+
+@pytest.mark.parametrize(("query", "expected"), [
+    ("Ahmet Kaya Arat", "Ahmet Kaya"), ("Billie Eilish araması yap.", "Billie Eilish"),
+    ("lofi müzik ara", "lofi müzik"), ("Billie Eilish", "Billie Eilish"), ("ara", "ara"),
+])
+def test_search_query_drops_request_verb(query, expected):
+    from localdive.tools import _validated
+    assert _validated("web_search", {"query": query})["query"] == expected
+
+
+@pytest.mark.parametrize(("prog_id", "name"), [
+    ("ChromeHTML", "Google Chrome"), ("BraveHTML", "Brave"), ("MSEdgeHTM", "Microsoft Edge"),
+    ("FirefoxURL-308046B0AF4A39CB", "Firefox"), ("Unknown", None),
+])
+def test_browser_name(prog_id, name):
+    from localdive.tools.apps import browser_name
+    assert browser_name(prog_id) == name

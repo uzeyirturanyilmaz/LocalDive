@@ -116,3 +116,19 @@ def test_router_gets_context():
 @pytest.mark.parametrize("text", ["Billie Eilish araması yap.", "Billie Eilish aramasını yap"])
 def test_covers_noun_form_of_search(text):
     assert covers(text, [{"name": "web_search", "args": {"query": "Billie Eilish", "site": "spotify"}}])
+
+
+def test_media_is_dropped_when_combined_with_other_tools():
+    llm = SimpleNamespace(chat=lambda *a, **k: (json.dumps(dict(
+        intent="task", confidence=0.9, lang="tr", creative=False, needs_vision=False, task_text="x",
+        tool_calls=[{"name": "web_search", "args": {"query": "Billie Eilish", "site": "spotify"}},
+                    {"name": "media", "args": {"action": "play_pause"}}])), {}))
+    decision = route("Spotify'da Billie Eilish ara ve en üstteki şarkıyı çal", llm, {})
+    assert [c["name"] for c in decision.tool_calls] == ["web_search"] and decision.needs_vision
+
+
+def test_bare_media_request_keeps_media():
+    llm = SimpleNamespace(chat=lambda *a, **k: (json.dumps(dict(
+        intent="task", confidence=0.9, lang="en", creative=False, needs_vision=False, task_text="x",
+        tool_calls=[{"name": "media", "args": {"action": "play_pause"}}])), {}))
+    assert [c["name"] for c in route("Stop the music.", llm, {}).tool_calls] == ["media"]

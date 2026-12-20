@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -48,7 +49,7 @@ TOOL_SPECS: list[dict] = [
     _spec("web_search", "Search Google, YouTube, or Spotify (opens the Spotify app's search results).",
           ("query",), query=_STRING,
           site={"type": "string", "enum": ["google", "youtube", "spotify"], "default": "google"}),
-    _spec("media", "Control playback or system volume.", ("action",),
+    _spec("media", "play_pause pauses or resumes CURRENT playback (müziği durdur, devam ettir, stop the music); next/previous skip tracks; volume_up/volume_down change system volume; mute mutes/unmutes the whole computer sound, not for stopping music. Cannot start a specific song.", ("action",),
           action={"type": "string", "enum": list(keyboard.MEDIA_KEYS)}),
     _spec("type_text", "Enter text into the focused editable field.", ("text",), text=_STRING),
     _spec("press", "Press a key or a combination.", ("keys",),
@@ -83,6 +84,7 @@ def tool_label(name: str, args: dict) -> str:
 
 def search_url(query: str, site: str = "google") -> str:
     if site == "spotify":
+        # Spotify search URIs use a percent-encoded query; %20 preserves spaces.
         return "spotify:search:" + quote(query, safe="")
     base, param = {
         "google": ("https://www.google.com/search", "q"),
@@ -116,6 +118,11 @@ def _validated(name: str, args: dict) -> dict:
     if not isinstance(args, dict) or args.keys() - props.keys() or set(schema["required"]) - args.keys():
         raise ValueError("Araç parametreleri geçersiz.")
     args = {**{key: prop["default"] for key, prop in props.items() if "default" in prop}, **args}
+    if name == "web_search":
+        original = args["query"]
+        cleaned = re.sub(r"\s+(?:araması\s+yap|aramasını\s+yap|aratır\s+mısın|ara|arat|bul|çal|oynat|aç|search\s+for|search|play|find)[.!?,;:…]*\s*$", "", original, flags=re.IGNORECASE)
+        if cleaned.strip():
+            args["query"] = cleaned.strip()
     for key, value in args.items():
         prop = props[key]
         kind = prop["type"]
