@@ -1,0 +1,84 @@
+"""Action parsing, coordinate mapping and the JSON schema the model answers with."""
+from __future__ import annotations
+
+import json
+import re
+
+from .types import Action
+
+KINDS = ["click", "double_click", "right_click", "type", "hotkey", "scroll", "wait", "done", "fail"]
+POINTER = ("click", "double_click", "right_click")
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "thought": {"type": "string"},
+        "action": {"type": "string", "enum": KINDS},
+        "x": {"type": "integer"}, "y": {"type": "integer"},
+        "element": {"type": "integer"},
+        "text": {"type": "string"},
+        "keys": {"type": "array", "items": {"type": "string"}},
+        "direction": {"type": "string", "enum": ["up", "down"]},
+        "target": {"type": "string"},
+    },
+    "required": ["thought", "action", "x", "y", "element", "text", "keys", "target"],
+}
+
+
+def _int(v) -> int | None:
+    return int(round(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _parse_uitars(raw: str) -> Action | None:
+    t = re.search(r"Thought:\s*(.*?)(?=\nAction:|$)", raw, re.I | re.S)
+    thought = t.group(1).strip() if t else ""
+    m = re.search(r"Action:\s*(.*)", raw, re.I | re.S)
+    line = m.group(1).strip() if m else raw.strip()
+    if re.search(r"finished\s*\(\)", line, re.I):
+        return Action("done", thought=thought)
+    for pat in (r"click\s*\(\s*start_box\s*=\s*['\"]\((\d+)\s*,\s*(\d+)\)['\"]", r"^\s*\((\d+)\s*,\s*(\d+)\)"):
+        q = re.search(pat, line, re.I)
+        if q:
+            return Action("click", x=int(q[1]), y=int(q[2]), thought=thought)
+    for kind, pat in (("type", r"type\s*\(content=['\"](.*?)['\"]\)"),
+                      ("hotkey", r"hotkey\s*\(key=['\"](.*?)['\"]\)"),
+                      ("wait", r"wait\s*\(\)"),
+                      ("scroll", r"scroll\s*\(.*?direction=['\"](up|down)['\"]")):
+        q = re.search(pat, line, re.I | re.S)
+        if q:
+            return Action(kind, text=q[1] if kind == "type" else "",
+                          keys=q[1].lower().split() if kind == "hotkey" else [],
+                          direction=q[1] if kind == "scroll" else "", thought=thought)
+    return None
+
+
+def parse_action(raw: str, profile: str) -> Action | None:
+    if profile == "uitars15":
+        return _parse_uitars(raw)
+    try:
+        a = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])
+    except Exception:
+        return None
+    if not isinstance(a, dict) or a.get("action") not in KINDS:
+        return None
+    keys = a.get("keys") or []
+    if isinstance(keys, str):
+        keys = re.split(r"[+\s]+", keys)
+    keys = [str(k).strip().lower() for k in keys if str(k).strip()]
+    x, y, el = _int(a.get("x")), _int(a.get("y")), _int(a.get("element"))
+    if el is not None and el <= 0:
+        el = None
+    kind = a["action"]
+    if kind in POINTER and el is None and (x is None or y is None):
+        return None
+    return Action(kind=kind, x=x, y=y, text=str(a.get("text") or ""), keys=keys,
+                  direction=str(a.get("direction") or ""), target=str(a.get("target") or ""),
+                  thought=str(a.get("thought") or ""), element=el)
+
+
+def map_point(x: int, y: int, profile: str, sent: tuple[int, int] = (1280, 720),
+              screen: tuple[int, int] = (1920, 1080)) -> tuple[int, int]:
+    """Model coordinates -> screen pixels. qwen3_rel1000 answers 0-1000, others in `sent` pixels."""
+    if profile == "qwen3_rel1000":
+        return round(x * screen[0] / 1000), round(y * screen[1] / 1000)
+    return round(x * screen[0] / sent[0]), round(y * screen[1] / sent[1])
