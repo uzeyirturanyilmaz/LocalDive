@@ -1,10 +1,15 @@
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from websockets.sync.client import connect
 
+from localdive.agent.types import Action, RunResult, StepRecord
+from localdive.learning.store import Lesson, Recipe, Store
 from localdive.config import Settings
 from localdive.llm import LLMError
 from localdive.service import DoubleEsc, Service, is_stop_phrase
@@ -266,6 +271,90 @@ def test_lessons_placeholder(svc_plain):
     c = Client(svc)
     c.send(type="lessons")
     assert c.pump(lambda m: m["type"] == "lessons", 2) == {"type": "lessons", "items": []}
+
+
+def test_lessons_reply_from_store():
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        store = executor.submit(Store, ":memory:").result()
+        lesson_id = executor.submit(store.add_lesson, "Sayfanın yüklenmesini bekle.", {"app": "chrome.exe"}, 1).result()
+        svc, _ = make(store=store, store_executor=executor)
+        try:
+            c = Client(svc)
+            c.send(type="lessons")
+            assert c.pump(lambda m: m["type"] == "lessons", 2) == {
+                "type": "lessons", "items": [{"id": lesson_id, "text": "Sayfanın yüklenmesini bekle.", "status": "deneme"}],
+            }
+            c.send(type="lesson_toggle", id=lesson_id, enabled=False)
+            c.send(type="lessons")
+            assert c.pump(lambda m: m["type"] == "lessons", 2)
+            assert executor.submit(store.lessons_for, "chrome.exe").result() == []
+        finally:
+            svc.close()
+            executor.submit(store.close).result()
+
+
+def test_run_records_and_reflects():
+    app, site = "chrome.exe", "youtube.com"
+    lesson = Lesson(3, "Arama alanına tıkla.", {"app": app, "site": site}, "aktif", 1, 0, 0, 0)
+    recipe = Recipe(7, "find video", [Action("hotkey", keys=["ctrl", "l"]), Action("type")], 3, 0, True)
+    disabled = Recipe(8, "find video", [Action("hotkey", keys=["alt", "f4"])], 3, 2, False)
+    store = Mock(spec=Store)
+    store.lessons_for.return_value = [lesson]
+    store.recipes_for.side_effect = lambda goal: [recipe, disabled] if goal == "find video" else []
+    store.record_run.side_effect = [42, 43]
+    steps = [StepRecord(1, "", Action("click"), "blocked", "unknown element", 0, None, 0),
+             StepRecord(2, "", Action("click", target="Ara"), "executed", "", 0, True, 0)]
+    first = RunResult(True, "", "birinci", steps, ["find video"], 0)
+    second = RunResult(True, "", "ikinci", [], [], 0)
+    snapshot = SimpleNamespace(windows=[
+        SimpleNamespace(focused=False, process="notepad.exe", title="Not Defteri"),
+        SimpleNamespace(focused=True, process="Chrome.EXE", title="Video - YouTube - Google Chrome"),
+    ])
+    reflecting, release_reflection, second_finished, saved = (threading.Event() for _ in range(4))
+    llm = Mock(spec=["chat"])
+
+    def chat(messages, **kwargs):
+        reflecting.set()
+        assert release_reflection.wait(5)
+        return "YouTube.com chrome.exe arama alanına tıkla.", {}
+
+    def run(command, said_text, extra_context):
+        if command == first.command:
+            prompts.append(extra_context(first.plan))
+            return first
+        return second
+
+    def update_statuses():
+        if store.update_statuses.call_count == 2:
+            second_finished.set()
+
+    prompts = []
+    llm.chat.side_effect = chat
+    store.add_lesson.side_effect = lambda *args: saved.set()
+    store.update_statuses.side_effect = update_statuses
+    agent = SimpleNamespace(world=SimpleNamespace(snapshot=lambda: snapshot), run=run, stop=lambda: None)
+    svc = Service(Settings(), llm, FakeSpeech, lambda _: agent, store=store)
+    try:
+        svc.submit(first.command)
+        assert reflecting.wait(2)
+        store.lessons_for.assert_called_once_with(app, site, limit=None)
+        store.record_run.assert_called_once_with(first.command, first)
+        store.record_outcome.assert_called_once_with([lesson.id], 42, True, 2)
+        store.update_statuses.assert_called_once_with()
+        assert "Öğrenilmiş dersler" in prompts[0] and lesson.text in prompts[0]
+        assert "ctrl+l" in prompts[0] and "alt+f4" not in prompts[0]
+
+        svc.submit(second.command)
+        assert second_finished.wait(2)
+        store.record_run.assert_called_with(second.command, second)
+        assert not saved.is_set()
+        release_reflection.set()
+        assert saved.wait(2)
+        store.add_lesson.assert_called_once_with("YouTube.com chrome.exe arama alanına tıkla.",
+                                                {"app": app, "site": site}, 42)
+    finally:
+        release_reflection.set()
+        svc.close()
 
 
 def test_esc_watcher_stops():

@@ -137,7 +137,8 @@ class Agent:
             f": {a.text.strip()}" if a.kind == "type" else (f": {'+'.join(a.keys)}" if a.kind == "hotkey" else t))
 
     # ------------------------------------------------------------------ run
-    def run(self, command: str, said_text: str | None = None) -> RunResult:
+    def run(self, command: str, said_text: str | None = None,
+            extra_context: str | Callable[[list[str]], str] = "") -> RunResult:
         said = command if said_text is None else said_text
         self._stop.clear()
         self._resume.set()
@@ -150,7 +151,8 @@ class Agent:
                 self.world, self._owns_world = World().start(), True
             subgoals = planner.plan(self.llm, command)
             self.events.emit("plan", steps=subgoals or [command], current=0)
-            ok, reason = self._steps(command, said, subgoals, records, start)
+            context = extra_context(subgoals) if callable(extra_context) else extra_context
+            ok, reason = self._steps(command, said, subgoals, records, start, context)
         except Exception as e:  # LLMError carries a Turkish `message`
             msg = getattr(e, "message", None) or str(e)
             self.events.emit("error", message=msg)
@@ -158,7 +160,7 @@ class Agent:
         self.events.emit("done", ok=ok, reason=reason)
         return RunResult(ok, reason, command, records, subgoals, time.monotonic() - start)
 
-    def _steps(self, command, said, subgoals, records, start) -> tuple[bool, str]:
+    def _steps(self, command, said, subgoals, records, start, extra_context="") -> tuple[bool, str]:
         profile = self._profile()
         taskbase = ("The screenshot shows the user's current Windows 11 screen. The user said: \"" + command +
                     "\". Use whatever is already open; use desktop apps (e.g. via the taskbar or Start search) when "
@@ -197,8 +199,11 @@ class Agent:
                     history.append("warning: repeating the same action does nothing; choose a different action or element")
                 pending = None
             prev_frame = snap.frame
+            system = self._system(cur_task(), history, snap, size)
+            if extra_context:
+                system += "\n" + extra_context
             messages = [
-                {"role": "system", "content": self._system(cur_task(), history, snap, size)},
+                {"role": "system", "content": system},
                 {"role": "user", "content": [
                     {"type": "image_url", "image_url": {"url": "data:image/png;base64," + self._png_b64(img)}},
                     {"type": "text", "text": cur_task()}]},

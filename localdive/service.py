@@ -8,16 +8,44 @@ import re
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 from . import protocol as P
 from .config import ROOT, Settings, load_settings, save_settings
+from .learning import reflect, select
+from .learning.store import Store
 from .speech import WAKE, wake_split as _speech_wake_split
 import difflib
 
 log = logging.getLogger("localdive.service")
 LISTEN_WINDOW_S = 8.0
 CREATE_NO_WINDOW = 0x08000000
+BROWSERS = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "chromium"}
+BROWSER_SITES = {"youtube": "youtube.com", "gmail": "mail.google.com", "spotify": "spotify.com"}
+
+
+def _foreground_scope(snapshot) -> tuple[str, str | None]:
+    window = next((window for window in snapshot.windows if window.focused), None)
+    if window is None:
+        return "", None
+    app = window.process.casefold()
+    if app.removesuffix(".exe") not in BROWSERS:
+        return app, None
+    title = re.sub(r"\s+[-–—]\s+(?:google chrome|microsoft edge|mozilla firefox|brave|opera|vivaldi|chromium)\b.*$",
+                   "", window.title.casefold())
+    # Search trailing title labels first (for example, "Video adı - YouTube").
+    for label in reversed(re.split(r"\s+[-–—|]\s+", title)):
+        if label.strip() in BROWSER_SITES:
+            return app, BROWSER_SITES[label.strip()]
+        host = re.search(r"(?:https?://|^)([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})(?=$|[\s/:?#])",
+                         label.strip())
+        if host:
+            return app, host[1].removeprefix("www.")
+    for name, host in BROWSER_SITES.items():
+        if re.search(rf"\b{re.escape(name)}\b", title):
+            return app, host
+    return app, None
 
 
 def wake_split(text: str) -> tuple[bool, str]:
@@ -79,8 +107,9 @@ class Service:
     def __init__(self, settings: Settings, llm, speech_factory: Callable, agent_factory: Callable,
                  store=None, esc_probe: Callable[[], bool] | None = None, gpu_probe: Callable = nvidia_gpu,
                  save: Callable = save_settings, status_interval: float = 2.0, host: str = "127.0.0.1",
-                 port: int | None = None):
+                 port: int | None = None, store_executor: ThreadPoolExecutor | None = None):
         self.settings, self.llm, self.store = settings, llm, store
+        self._store_executor = store_executor
         self.gpu_probe, self.save, self.status_interval = gpu_probe, save, status_interval
         self.host, self.port = host, settings.ws_port if port is None else port
         self.esc_probe = esc_probe
@@ -229,13 +258,13 @@ class Service:
 
     def submit(self, cmd: str) -> None:
         with self._lock:
-            if self._busy:
-                busy = True
+            busy = self._busy
+            if busy:
+                self._queue.append(cmd)
             else:
-                busy = False
                 self._busy = True
         if busy:
-            self._queue_command(cmd)
+            self._send({"type": P.QUEUED, "text": cmd})
             return
         self._set_state(P.UYGULUYOR)
         t = threading.Thread(target=self._worker, args=(cmd,), daemon=True, name="agent-run")
@@ -245,7 +274,10 @@ class Service:
         while cmd is not None:
             self._last_step_t = None
             try:
-                self.agent.run(cmd, cmd)
+                if self.store is None:
+                    self.agent.run(cmd, cmd)
+                else:
+                    self._run_with_learning(cmd)
             except Exception as e:
                 log.exception("run failed")
                 self._send({"type": P.ERROR, "message": getattr(e, "message", None) or str(e)})
@@ -261,6 +293,63 @@ class Service:
             else:
                 self._state = P.UYGULUYOR
                 self._send({"type": P.STATE, "state": P.UYGULUYOR})
+
+    def _store_call(self, fn, *args):
+        if self._store_executor is not None:
+            return self._store_executor.submit(fn, *args).result()
+        return fn(*args)
+
+    def _run_with_learning(self, cmd: str) -> None:
+        world = getattr(self.agent, "world", None)
+        app, site = _foreground_scope(world.snapshot()) if world is not None else ("", None)
+        lessons = self._store_call(select.choose, self.store, app, site)
+
+        def context(subgoals: list[str]) -> str:
+            items = [lesson.text for lesson in lessons]
+            for goal in dict.fromkeys([cmd, *subgoals]):
+                for recipe in self._store_call(self.store.recipes_for, goal):
+                    if recipe.enabled:
+                        actions = " → ".join(
+                            "+".join(action.keys) if action.keys else
+                            f"{action.kind} ({action.target})" if action.target else action.kind
+                            for action in recipe.actions
+                        )
+                        items.append(f"Tarif [{goal}]: {actions}")
+            return ("Öğrenilmiş dersler (mevcut ekrana ve isteğe uygunsa kullan):\n- "
+                    + "\n- ".join(items)) if items else ""
+
+        result = self.agent.run(cmd, cmd, extra_context=context)
+
+        def record():
+            run_id = self.store.record_run(cmd, result)
+            self.store.record_outcome([lesson.id for lesson in lessons], run_id, result.ok, len(result.steps))
+            self.store.update_statuses()
+            return run_id
+
+        run_id = self._store_call(record)
+        threading.Thread(target=self._reflect_run, args=(result, run_id, app, site),
+                         daemon=True, name="reflect-run").start()
+
+    def _reflect_run(self, result, run_id: int, app: str, site: str | None) -> None:
+        try:
+            for mistake in reflect.find_mistakes(result.steps):
+                last = mistake.steps[-1]
+                # The undo is part of the mistake signal; look for a correction after it.
+                end = last.index + (mistake.kind == "undo_after_click")
+                fix = next((step for step in result.steps if step.index > end and step.subgoal == last.subgoal
+                            and step.action is not None and step.action.kind not in {"done", "fail"}
+                            and step.status in {"executed", "confirmed"} and step.screen_changed is True), None)
+                if fix is None:
+                    continue
+                mistake.app, mistake.site = app, site or ""
+                try:
+                    text = reflect.write_lesson(self.llm, mistake, fix).strip()
+                    if text:
+                        self._store_call(self.store.add_lesson, text, {"app": app, "site": site}, run_id)
+                except Exception:
+                    log.exception("Ders yazılamadı")
+        except Exception:
+            log.exception("Çalıştırma incelenemedi")
 
     def stop(self) -> None:
         log.info("stop requested")
@@ -320,11 +409,16 @@ class Service:
         elif t == P.LESSONS:
             items = []
             try:
-                if self.store is not None and hasattr(self.store, "lessons"):
-                    items = list(self.store.lessons())
+                if self.store is not None:
+                    items = [{"id": lesson.id, "text": lesson.text, "status": lesson.status}
+                             for lesson in self._store_call(self.store.list_lessons)]
             except Exception:
                 log.exception("lessons")
             return {"type": P.LESSONS, "items": items}
+        elif t == "lesson_toggle" and self.store is not None:
+            lesson_id, enabled = msg.get("id"), msg.get("enabled")
+            if type(lesson_id) is int and isinstance(enabled, bool):
+                self._store_call(self.store.set_enabled, lesson_id, enabled)
         return None
 
     # ------------------------------------------------------------------ websocket server
@@ -421,6 +515,7 @@ class Service:
 
 def main() -> None:
     from .agent.loop import Agent
+    from .agent.world import World
     from .llm import LLM
     from .speech import Speech
 
@@ -431,16 +526,23 @@ def main() -> None:
     llm = LLM(settings)
     log.info("starting llm (%s)", settings.model)
     llm.start()
-    svc = Service(settings, llm, Speech, lambda ev: Agent(llm, settings, ev), esc_probe=_esc_pressed)
-    svc.start()
-    log.info("service ready on ws://%s:%s", svc.host, svc.port)
     try:
-        while True:
-            time.sleep(1)
+        # Keep SQLite and its thread-local A/B assignments on the same thread.
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="learning-store") as store_executor, World() as world:
+            store = store_executor.submit(Store).result()
+            svc = Service(settings, llm, Speech, lambda ev: Agent(llm, settings, ev, world=world),
+                          store=store, esc_probe=_esc_pressed, store_executor=store_executor)
+            try:
+                svc.start()
+                log.info("service ready on ws://%s:%s", svc.host, svc.port)
+                while True:
+                    time.sleep(1)
+            finally:
+                svc.close()
+                store_executor.submit(store.close).result()
     except KeyboardInterrupt:
         pass
     finally:
-        svc.close()
         llm.stop()
 
 
