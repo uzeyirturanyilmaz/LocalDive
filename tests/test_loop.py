@@ -8,7 +8,7 @@ from PIL import Image
 
 from localdive import tools
 from localdive.agent import executor, uia
-from localdive.agent.loop import REPEATED, STOPPED, Agent
+from localdive.agent.loop import REPEATED, STOPPED, STUCK, Agent
 from localdive.agent.types import Action
 from localdive.agent.uia import Element
 from localdive.agent.world import Snapshot, WindowInfo
@@ -469,3 +469,11 @@ def test_vision_dispatches_tools_and_reports_result(monkeypatch, tool_ok):
     assert result.steps[0].reason == "Araç sonucu" and "Araç sonucu" in prompt(agent, 2)
     assert "wait_for_window" in agent.llm.messages[0][0]["content"]
     assert [p["label"] for t, p in sink.events if t == "step"] == ["Aç: Not Defteri"]
+
+
+def test_loop_repeated_unknown_element_ends_run():
+    agent, _, calls = make([act("click", element=2)] * 6 + [act("done")], subgoals=())
+    res = agent.run("Gizli sekme aç", "Gizli sekme aç")
+    assert not res.ok and res.reason == STUCK and not calls
+    assert len(res.steps) == 4
+    assert "no such element" in res.steps[0].reason

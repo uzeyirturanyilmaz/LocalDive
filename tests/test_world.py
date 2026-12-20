@@ -85,3 +85,12 @@ def test_world_elements_belong_to_foreground():
         s = w.snapshot()
         assert all(e.id >= 1 and e.name for e in s.elements)
         assert len(s.elements) <= 80
+
+
+def test_own_windows_are_hidden_from_agent():
+    from types import SimpleNamespace as W
+    from localdive.agent.world import is_own_window
+    assert is_own_window(W(process="pythonw.exe", title="LocalDive"))
+    assert is_own_window(W(process="pythonw.exe", title="LocalDive tepsi"))
+    assert not is_own_window(W(process="chrome.exe", title="LocalDive - GitHub - Google Chrome"))
+    assert not is_own_window(W(process="notepad.exe", title="LocalDive notları"))

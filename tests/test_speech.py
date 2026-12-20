@@ -239,10 +239,14 @@ def speech():
 
 
 @pytest.mark.gpu
-def test_transcribe_bench_audio(speech):
-    text, lang = speech.transcribe(_wav(ROOT / "bench" / "audio" / "cmd_tr_en.wav"))
-    assert "last of us" in text.casefold()
-    assert lang in ("tr", "en")
+def test_transcribe_keeps_wake_word_in_real_recordings(speech):
+    # With the old initial prompt Whisper dropped "Hey Local Dive" from these real recordings.
+    from localdive.speech import wake_split
+    for name, word in (("utt_151501_2.wav", "gizli"), ("utt_151623_1.wav", "")):
+        text, lang = speech.transcribe(_wav(ROOT / "agent" / "voice" / name))
+        assert lang in ("tr", "en")
+        assert wake_split(text)[0], text
+        assert word in text.casefold()
 
 
 @pytest.mark.gpu
@@ -270,3 +274,12 @@ def test_real_recordings(speech):
         text, lang = speech.transcribe(audio)
         print(f"\n{d['file']} {len(audio)/SR:.1f}s -> {(time.perf_counter()-t)*1000:.0f} ms [{lang}] {text}")
         assert text and lang in ("tr", "en")
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Sous-titres par Jérémy Diaz", True), ("Google, Google, Google, Google.", True),
+    ("Altyazı M.K.", True), ("", True), ("Thank you.", True), ("Not Defteri'ni aç", False), ("hey LocalDive, YouTube aç", False),
+])
+def test_is_hallucination(text, expected):
+    from localdive.speech import is_hallucination
+    assert is_hallucination(text) is expected

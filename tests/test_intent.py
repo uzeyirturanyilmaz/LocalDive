@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from localdive.intent import answer, route
+from localdive.intent import answer, covers, route
 
 
 @pytest.mark.parametrize(("text", "expected", "lang"), [
@@ -76,3 +76,16 @@ def test_answer_uses_recent_history_and_temperature(creative, temperature):
     assert messages[1:-1] == history[-12:]
     assert messages[-1] == {"role": "user", "content": "Tell me more"}
     assert llm.chat.call_args.kwargs["temperature"] == temperature
+
+
+@pytest.mark.parametrize(("text", "calls", "expected"), [
+    ("Spotify'ı aç", [{"name": "open_app", "args": {"name": "Spotify"}}], True),
+    ("Open Notepad", [{"name": "open_app", "args": {"name": "Notepad"}}], True),
+    ("Spotify'dan Ahmet Kaya çal", [{"name": "open_app", "args": {"name": "Spotify"}}], False),
+    ("Spotify'da Ahmet Kaya ara", [{"name": "web_search", "args": {"query": "Ahmet Kaya", "site": "spotify"}}], True),
+    ("YouTube'da lofi müzik ara", [{"name": "web_search", "args": {"query": "lofi müzik", "site": "youtube"}}], True),
+    ("gizli sekme aç", [{"name": "press", "args": {"keys": ["ctrl", "shift", "n"]}}], False),
+    ("sesi kıs", [{"name": "media", "args": {"action": "volume_down"}}], True),
+])
+def test_covers(text, calls, expected):
+    assert covers(text, calls) is expected

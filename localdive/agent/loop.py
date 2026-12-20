@@ -23,6 +23,13 @@ SENT = (1280, 720)
 WALL_CLOCK_S = 300
 STOPPED = "Kullanıcı durdurdu"
 REPEATED = "Aynı eylem son 8 adımda 5 kez önerildi. Başka bir yol dene."
+# Facts a small model often gets wrong. Knowledge, not rules: the model still decides what to do.
+KNOWLEDGE = ("Useful facts: Chrome/Edge private (incognito, 'gizli') window = ctrl+shift+n; new tab = ctrl+t "
+             "(ctrl+shift+t only reopens a closed tab); address bar = ctrl+l; "
+             "web_search with site 'spotify' opens the Spotify app's search results for a song or artist; "
+             "Windows Start search = win, then type the app name, then enter.")
+STUCK_LIMIT = 4
+STUCK = "Ajan takıldı: üst üste 4 adım uygulanamadı"
 VERIFY_SCHEMA = {
     "type": "object",
     "properties": {"complete": {"type": "boolean"}, "evidence": {"type": "string"}},
@@ -309,11 +316,12 @@ class Agent:
         taskbase = ("The screenshot shows the user's current Windows 11 screen. The user said: \"" + command +
                     "\". Use whatever is already open; use desktop apps (e.g. via the taskbar or Start search) when "
                     "the user names an app, and the browser only for websites. Do what the user asked, step by step. "
-                    "Say done when finished.")
+                    "Say done when finished. " + KNOWLEDGE)
         sg, history = 0, deque(maxlen=10)
         prev_frame, prev_image, pending = None, None, None
         missed: dict[int, str] = {}
         policy_blocks = 0
+        stuck = 0  # blocked/declined steps in a row, any reason
         last_typed = ""
 
         def cur_task() -> str:
@@ -408,7 +416,7 @@ class Agent:
             elif action.kind == "replan":
                 rec()
                 subgoals[:] = json.loads(action.text)
-                sg, policy_blocks = 0, 0
+                sg, policy_blocks, stuck = 0, 0, 0
                 history.append(f"step {index}: replanned remaining goals: {subgoals}")
                 self.events.emit("plan", steps=subgoals.copy(), current=sg)
                 continue
@@ -428,7 +436,7 @@ class Agent:
                     return True, f"Tamamlandı: {evidence}"
                 history.append(f"step {index}: sub-goal {sg + 1} done: {subgoals[sg]}")
                 sg += 1
-                policy_blocks = 0
+                policy_blocks = stuck = 0
                 self.events.emit("plan", steps=subgoals.copy(), current=sg)
                 continue
             elif action.kind == "fail":
@@ -443,6 +451,9 @@ class Agent:
                     why = REPEATED
                     rec("blocked")
                     history.append(f"step {index}: blocked: {why}")
+                    stuck += 1
+                    if stuck >= STUCK_LIMIT:
+                        return False, STUCK
                     continue
                 result = self._run_tool(index, name, args, said, subgoals[sg] if subgoals else command)
                 if self._stop.is_set():
@@ -450,7 +461,7 @@ class Agent:
                 why = result.message
                 lat = (time.perf_counter() - t) * 1000
                 rec("executed" if result.ok else "failed")
-                policy_blocks = 0
+                policy_blocks = stuck = 0
                 if result.ok:
                     prev_frame, prev_image = snap.frame, now_image
                     pending = f"step {index}: {why} | expected: {expectation}"
@@ -469,7 +480,10 @@ class Agent:
                     if action.element is not None:
                         el = next((e for e in snap.elements if e.id == action.element), None)
                         if el is None:
-                            status, why = "blocked", f"unknown element {action.element}"
+                            ids = [e.id for e in snap.elements]
+                            status, why = "blocked", (
+                                f"unknown element {action.element}; there is no such element on this screen"
+                                + (f" (valid ids: {ids[0]}..{ids[-1]})" if ids else " (no element list now: use x,y)"))
                         else:
                             x, y = el.center
                             if 0 <= x < size[0] and 0 <= y < size[1]:
@@ -520,6 +534,9 @@ class Agent:
                 policy_blocks = policy_blocks + 1 if policy_block else 0
                 if policy_blocks >= 3:
                     return False, "Üst üste 3 engellenen eylem"
+                stuck += 1
+                if stuck >= STUCK_LIMIT:
+                    return False, STUCK
                 continue
 
             if self._stop.is_set():
@@ -545,7 +562,7 @@ class Agent:
                 self.execute(action, None)
             else:
                 self.execute(action, screen_xy)
-            policy_blocks = 0
+            policy_blocks = stuck = 0
             rec(status)
             prev_frame, prev_image = snap.frame, now_image
             pending = f"step {index}: {self._describe(action)} on '{action.target}' | expected: {expectation}"

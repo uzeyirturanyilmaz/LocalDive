@@ -102,6 +102,15 @@ def window_at_point(x: int, y: int) -> WindowInfo | None:
     return _window_info(root, 0, root == _u.GetForegroundWindow()) if root else None
 
 
+OWN_TITLES = ("localdive",)
+
+
+def is_own_window(window) -> bool:
+    """LocalDive's own island, tray flyout and marker layer: never shown to the agent as a target."""
+    process = (window.process or "").casefold()
+    return process in ("python.exe", "pythonw.exe") and window.title.casefold().startswith(OWN_TITLES)
+
+
 def list_windows(own_pid_ok: bool = True) -> list[WindowInfo]:
     """Visible, titled, non-cloaked top-level windows, top of z-order first."""
     found: list[WindowInfo] = []
@@ -124,7 +133,9 @@ def list_windows(own_pid_ok: bool = True) -> list[WindowInfo]:
             ex = _u.GetWindowLongW(wintypes.HWND(h), -20)
             if ex & 0x80 and not ex & 0x40000:  # tool window without app-window flag
                 return True
-            found.append(_window_info(h, len(found), h == fg, title))
+            info = _window_info(h, len(found), h == fg, title)
+            if not is_own_window(info):
+                found.append(info)
         except Exception:
             pass
         return True
@@ -204,7 +215,8 @@ class World:
             wins = list(self._windows)
             if not any(w.hwnd == fg and w.focused for w in wins):
                 wins = [replace(w, focused=False) if w.focused else w for w in wins if w.hwnd != fg]
-                if fg:
+                own = fg and is_own_window(_window_info(fg, 0, True))
+                if fg and not own:
                     wins.insert(0, _window_info(fg, 0, True))
             els = list(self._elements) if self._elements_hwnd == fg else []  # never another window's elements
             return Snapshot(frame=self._frame, prev_frames=frames[:-1][-2:], windows=wins,

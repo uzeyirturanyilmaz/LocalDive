@@ -88,6 +88,37 @@ def stop_requested(text: str, task_running: bool = False) -> bool:
     return words in STOP_WORDS or (task_running and words == "iptal")
 
 
+PLAY = re.compile(r"(?:cal|oynat|dinle|play)\w*")
+FILLER = set("bir bu su o ve ile da de ta te icin lutfen bana beni misin musun mi mu simdi hemen "
+             "the a an to on in at for please me my and now".split())
+
+
+def covers(text: str, tool_calls: list[dict]) -> bool:
+    """True when the tool calls carry every content word of the request, so running them finishes it.
+
+    "Spotify'ı aç" + open_app(Spotify) is covered; "Spotify'dan Ahmet Kaya çal" + open_app(Spotify) is
+    not ("ahmet", "kaya" and the play request are missing), so the vision agent has to continue."""
+    arg_words: set[str] = set()
+    for call in tool_calls:
+        for value in (call.get("args") or {}).values():
+            for item in value if isinstance(value, list) else [value]:
+                if isinstance(item, str):
+                    arg_words.update(w for w in normalize(item).split() if len(w) >= 3)
+    names = {call.get("name") for call in tool_calls}
+    if names == {"media"}:
+        return True  # playback / volume keys are the whole request
+    for word in normalize(text).split():
+        if PLAY.fullmatch(word):
+            if "media" not in names:
+                return False
+            continue
+        if len(word) < 3 or word in FILLER or ACTION.fullmatch(word):
+            continue
+        if not any(word.startswith(a) or a.startswith(word) for a in arg_words):
+            return False
+    return True
+
+
 def route(text: str, llm, context: dict) -> Route:
     normalized = normalize(text)
     lang = detect_language(text)

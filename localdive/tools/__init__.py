@@ -45,8 +45,9 @@ TOOL_SPECS: list[dict] = [
           name=_STRING, new={"type": "boolean", "default": False}),
     _spec("focus_window", "Focus an open window by title.", ("title",), title=_STRING),
     _spec("open_url", "Open an HTTP or HTTPS site.", ("url",), url=_STRING),
-    _spec("web_search", "Search Google or YouTube.", ("query",), query=_STRING,
-          site={"type": "string", "enum": ["google", "youtube"], "default": "google"}),
+    _spec("web_search", "Search Google, YouTube, or Spotify (opens the Spotify app's search results).",
+          ("query",), query=_STRING,
+          site={"type": "string", "enum": ["google", "youtube", "spotify"], "default": "google"}),
     _spec("media", "Control playback or system volume.", ("action",),
           action={"type": "string", "enum": list(keyboard.MEDIA_KEYS)}),
     _spec("type_text", "Enter text into the focused editable field.", ("text",), text=_STRING),
@@ -66,7 +67,7 @@ STOPPED = "Kullanıcı durdurdu"
 
 def tool_label(name: str, args: dict) -> str:
     if name == "web_search":
-        site = "YouTube" if args.get("site") == "youtube" else "Google"
+        site = {"youtube": "YouTube", "spotify": "Spotify"}.get(args.get("site"), "Google")
         return f"Ara: {site} — {args.get('query', '')}"
     if name == "press":
         keys = args.get("keys")
@@ -81,6 +82,8 @@ def tool_label(name: str, args: dict) -> str:
 
 
 def search_url(query: str, site: str = "google") -> str:
+    if site == "spotify":
+        return "spotify:search:" + quote(query, safe="")
     base, param = {
         "google": ("https://www.google.com/search", "q"),
         "youtube": ("https://www.youtube.com/results", "search_query"),

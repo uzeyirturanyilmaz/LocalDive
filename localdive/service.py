@@ -17,10 +17,10 @@ from typing import Callable
 from . import protocol as P
 from .agent import executor
 from .config import ROOT, Settings, load_settings, save_settings
-from .intent import Route, answer, detect_language, route, stop_requested
+from .intent import Route, answer, covers, detect_language, route, stop_requested
 from .learning import reflect, select
 from .learning.store import Store
-from .speech import WAKE, wake_split as _speech_wake_split
+from .speech import WAKE, is_hallucination, wake_split as _speech_wake_split
 import difflib
 
 log = logging.getLogger("localdive.service")
@@ -222,18 +222,16 @@ class Service:
         self._send({"type": P.STATE, "state": st})
 
     # ------------------------------------------------------------------ speech
-    def _barge_in(self) -> None:
-        with self._lock:
-                self._listen_until = time.monotonic() + LISTEN_WINDOW_S
-
     def _on_partial(self, text: str) -> None:
-        if text.strip():
-            self._barge_in()
+        # Only the wake word (or the follow-up window after a reply) opens listening. Other speech,
+        # a video playing in the background, or a Whisper hallucination never does.
+        if is_hallucination(text):
+            return
         wake, cmd = wake_split(text)
         with self._lock:
             active = self._busy
             listening = time.monotonic() < self._listen_until
-        if not (wake or listening) or (active and not listening):
+        if active or not (wake or listening):
             return
         if wake and not active:
             self._listen_until = time.monotonic() + LISTEN_WINDOW_S
@@ -249,12 +247,19 @@ class Service:
     def _handle_final(self, text: str) -> None:
         # The speech callback provides duration; its arrival is the endpoint time available here.
         now = time.monotonic()
+        if is_hallucination(text):
+            log.info("ignored hallucination: %r", text)
+            return
         wake, cmd = wake_split(text)
         with self._lock:
             active = self._busy
             listening = now < self._listen_until
-        if active and is_stop_phrase(text, self._task_active):
-            self._voice_stop(now)
+        if active:
+            # While a run is going, speech can only stop it; nothing is queued from the microphone.
+            if is_stop_phrase(text, self._task_active):
+                self._voice_stop(now)
+            else:
+                log.info("ignored during run: %r", text)
             return
         if wake and not cmd.strip():
             if not active:
@@ -266,6 +271,7 @@ class Service:
         cmd = (cmd if wake else text).strip()
         if cmd:
             self._listen_until = 0.0
+            log.info("command: %r", cmd)
             self._send({"type": P.TRANSCRIPT, "text": cmd, "final": True})
             self.submit(cmd, now)
 
@@ -352,6 +358,9 @@ class Service:
         metrics = dict(intent=None, t_speech_end=speech_end, t_route_done=None, t_first_action=None)
         self._metrics = metrics
         try:
+            with self._lock:
+                if not self._cancelled.is_set():
+                    self._set_state(P.DUSUNUYOR)
             world = getattr(self.agent, "world", None)
             snapshot = world.snapshot() if world is not None else None
             foreground = getattr(snapshot, "foreground", None)
@@ -388,6 +397,8 @@ class Service:
                 return
             self._history.extend(({"role": "user", "content": cmd}, {"role": "assistant", "content": reply}))
             self._send({"type": P.REPLY, "text": reply, "lang": lang})
+            # A short follow-up may come without the wake word.
+            self._listen_until = time.monotonic() + LISTEN_WINDOW_S
 
     def _run_task(self, decision: Route, said_text: str) -> None:
         task = decision.task_text or said_text
@@ -409,8 +420,14 @@ class Service:
             self._set_state(P.UYGULUYOR)
         run_tools = getattr(self.agent, "run_tools", None)
         if calls and not decision.needs_vision and run_tools is not None:
+            # Tools finish the run only when they cover the whole request ("Spotify'ı aç");
+            # otherwise they are a head start ("Spotify'dan Ahmet Kaya çal" opens Spotify, then
+            # the vision agent continues from there).
+            # A generated draft for type_text is the whole creative request.
+            complete = covers(said_text, calls) or (decision.creative and any(
+                call["name"] == "type_text" for call in calls))
             try:
-                if run_tools(calls, said_text).ok:
+                if run_tools(calls, said_text).ok and complete:
                     return
             except Exception:
                 log.exception("Araç çalıştırılamadı")

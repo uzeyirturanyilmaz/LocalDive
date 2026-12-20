@@ -206,20 +206,44 @@ def test_bare_dur_stops_run():
         svc.close()
 
 
-def test_speech_during_run_is_queued():
+def test_speech_during_run_is_ignored_but_typed_command_queues():
     svc, agent = make("block")
     try:
         c = Client(svc)
         svc.speech.on_final("hey LocalDive, birinci", 1.0)
         assert agent.started.wait(2)
         svc.speech.on_final("hey LocalDive, ikinci", 1.0)
+        svc.speech.on_final("Zayvun arkasından yakalıyor", 1.0)
+        svc.submit("üçüncü")
         m = c.pump(lambda m: m["type"] == "queued", 2)
-        assert m["text"] == "ikinci"
-        assert agent.runs == ["birinci"]
+        assert m["text"] == "üçüncü"
         agent.release.set()
-        assert wait(lambda: agent.runs == ["birinci", "ikinci"])
+        assert wait(lambda: agent.runs == ["birinci", "üçüncü"])
+        time.sleep(0.2)
+        assert agent.runs == ["birinci", "üçüncü"]
     finally:
         svc.close()
+
+
+def test_background_speech_never_opens_listening(svc_plain):
+    svc, agent = svc_plain
+    for _ in range(3):
+        svc.speech.on_partial("Faker'le beraber rakibini")
+        svc.speech.on_final("Faker'le beraber rakibini hataya zorluyor", 1.0)
+    time.sleep(0.2)
+    assert agent.runs == []
+    assert svc.state == "bosta"
+
+
+@pytest.mark.parametrize("text", ["Sous-titres par Jérémy Diaz", "Google, Google, Google, Google.",
+                                  "Altyazı M.K.", "Thanks for watching!"])
+def test_hallucinations_ignored_even_while_listening(svc_plain, text):
+    svc, agent = svc_plain
+    svc.speech.on_final("hey LocalDive", 1.0)
+    assert svc.state == "dinliyor"
+    svc.speech.on_final(text, 1.0)
+    time.sleep(0.2)
+    assert agent.runs == []
 
 
 def test_speech_without_wake_ignored_unless_listening(svc_plain):
@@ -541,6 +565,33 @@ def test_tools_route_and_vision_fallback(tmp_path, ok, needs_vision):
         assert agent.runs == (["Start Notepad"] if needs_vision or not ok else [])
         record = json.loads(svc._metrics_path.read_text(encoding="utf-8"))
         assert record["intent"] == "task" and record["t_route_done"] <= record["t_first_action"] <= record["t_done"]
+    finally:
+        svc.close()
+
+
+def test_tools_that_cover_only_part_of_request_hand_over_to_vision(tmp_path):
+    svc, agent = make(metrics_path=tmp_path / "metrics.jsonl")
+    try:
+        calls = [{"name": "open_app", "args": {"name": "Spotify"}}]
+        svc.llm.chat = Mock(return_value=task_route(tool_calls=calls, needs_vision=False,
+                                                  task_text="Spotify'dan Ahmet Kaya çal"))
+        agent.run_tools = Mock(return_value=SimpleNamespace(ok=True))
+        svc.submit("Spotify'dan Ahmet Kaya çal")
+        assert wait(lambda: agent.runs == ["Spotify'dan Ahmet Kaya çal"])
+        agent.run_tools.assert_called_once()
+    finally:
+        svc.close()
+
+
+def test_routing_shows_thinking_state(tmp_path):
+    svc, agent = make(metrics_path=tmp_path / "metrics.jsonl")
+    try:
+        c = Client(svc)
+        with c.ws:
+            c.send(type="command", text="Not Defteri'ni aç")
+            assert c.pump(lambda m: m.get("state") == "bosta" and "uyguluyor" in c.states())
+            states = c.states()
+            assert states.index("dusunuyor") < states.index("uyguluyor")
     finally:
         svc.close()
 

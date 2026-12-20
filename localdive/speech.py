@@ -17,7 +17,37 @@ from .config import ROOT, Settings
 SR = 16000
 BLOCK = 512
 WAKE = ["localdive", "lokaldayv", "lokaldiv", "lokaldaiv", "localdiv"]
-PROMPT = "Hey LocalDive. YouTube, Gmail, Chrome, Google."
+# No initial prompt: Whisper repeats a prompt verbatim on silence or noise ("YouTube, Gmail, Chrome,
+# Google."), which turned background sound into commands.
+NO_SPEECH_MAX = 0.6
+LOGPROB_MIN = -1.0
+# Phrases Whisper is known to invent on silence, music or noise (normalized, substring match).
+HALLUCINATIONS = (
+    "sous titres", "sous titrage", "amara org", "subtitles by", "subtitles made by", "thanks for watching",
+    "thank you for watching", "altyazi", "izlediginiz icin tesekkur", "abone olmayi unutmayin",
+    "bir sonraki videoda gorusmek uzere", "please subscribe", "like and subscribe",
+)
+
+# Whole-utterance outputs Whisper produces on silence (measured: "Thank you." on silence, hiss and hum).
+HALLUCINATIONS_EXACT = {"thank you", "thanks", "thank you very much", "you", "bye", "bye bye", "tesekkurler"}
+
+
+def _norm(text: str) -> str:
+    import unicodedata
+    text = unicodedata.normalize("NFKD", text.casefold().replace("ı", "i"))
+    return " ".join(re.findall(r"[^\W_]+", "".join(c for c in text if not unicodedata.combining(c))))
+
+
+def is_hallucination(text: str) -> bool:
+    """True for transcripts that are almost certainly not the user talking to LocalDive."""
+    norm = _norm(text)
+    if not norm:
+        return True
+    if any(h in norm for h in HALLUCINATIONS) or norm in HALLUCINATIONS_EXACT:
+        return True
+    words = norm.split()
+    # The same word over and over ("Google, Google, Google, Google.") is a decoding loop.
+    return len(words) >= 3 and len(set(words)) == 1
 MIN_VOICED_S = 0.6      # less voiced audio than this is a noise blip, not an utterance
 END_SILENCE_S = 0.8
 COMPLETE_SILENCE_S = 0.3
@@ -259,8 +289,11 @@ class Speech:
 
     def _run(self, audio: np.ndarray, language: str | None, beam: int, vad: bool):
         segs, info = self._model.transcribe(audio, language=language, beam_size=beam, vad_filter=vad,
-                                            initial_prompt=PROMPT)
-        return " ".join(s.text.strip() for s in segs).strip(), info.language
+                                            condition_on_previous_text=False)
+        kept = [s.text.strip() for s in segs
+                if not (getattr(s, "no_speech_prob", 0.0) > NO_SPEECH_MAX
+                        and getattr(s, "avg_logprob", 0.0) < LOGPROB_MIN)]
+        return " ".join(kept).strip(), info.language
 
     def transcribe(self, audio: np.ndarray) -> tuple[str, str]:
         self.load()

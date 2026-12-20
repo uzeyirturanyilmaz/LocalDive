@@ -181,3 +181,8 @@ def test_type_text_policy_blocks_wrong_app(monkeypatch):
 ])
 def test_needs_plan(command, expected):
     assert planner.needs_plan(command) is expected
+
+
+def test_spotify_search_opens_app_search():
+    from localdive.tools import search_url
+    assert search_url("Ahmet Kaya", "spotify") == "spotify:search:Ahmet%20Kaya"
