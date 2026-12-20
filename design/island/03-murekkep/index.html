@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920">
+<title>LocalDive — 03 Mürekkep</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap');
+*{box-sizing:border-box}
+body{margin:0;width:1920px;background:#111;font:500 15px "DM Sans","Segoe UI",sans-serif;letter-spacing:-.35px;color:#fff}
+main{display:grid;grid-template-columns:1fr 1fr;gap:2px}
+section{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:flex-start;justify-content:center;padding:40px 0;height:145px}
+section:nth-child(7),section:nth-child(8),section:has(.open){height:326px}
+section:nth-child(n+9){height:214px}
+section:nth-child(odd){background:radial-gradient(ellipse at 68% -12%,#fffef4 0 12%,transparent 49%),linear-gradient(155deg,#b5ccce,#e9ede2 48%,#fbdfbb)}
+section:nth-child(odd):before,section:nth-child(odd):after{content:"";position:absolute;z-index:-1;width:118%;height:290px;left:-28%;top:44%;border-radius:48%;transform:rotate(-12deg);background:linear-gradient(170deg,#f9f5e9 12%,#b0c1b6 37%,#77948b 60%,#425d58);box-shadow:0 -8px 30px #fff7}
+section:nth-child(odd):after{left:35%;top:64%;transform:rotate(12deg);background:linear-gradient(162deg,#e6d2ad,#99a99a 35%,#536d64 60%)}
+section:nth-child(even){background:#17191c}
+.scene{position:absolute;inset:0;z-index:-1;overflow:hidden;background:repeating-linear-gradient(90deg,transparent 0 73px,#ffffff06 74px 75px)}
+.scene i{display:block;height:6px;margin:10px 0;border-radius:2px;opacity:.65;background:linear-gradient(90deg,#ae9690 0 12%,transparent 12% 14%,#828f9b 14% 34%,transparent 34% 36%,#bbb9a1 36% 51%,transparent 51% 53%,#738c81 53% 78%,transparent 78% 80%,#81858b 80%);box-shadow:485px 0 #74798055}
+.ink{width:422px;position:relative;background:linear-gradient(180deg,#181818 0,#080808 8px,#050505f9 25px);backdrop-filter:blur(12px);border-radius:25px;box-shadow:0 6px 18px #0003,0 1px 3px #0004}
+.ink:before{content:"";position:absolute;pointer-events:none;top:0;left:19px;right:19px;height:1px;background:linear-gradient(90deg,transparent,#fff9 18%,#fff5 60%,transparent)}
+button,input{font:inherit;color:inherit;letter-spacing:inherit;border:0;background:none}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid white;outline-offset:2px}
+.line{height:46px;display:flex;align-items:center;gap:14px;width:100%;padding:0 19px 0 9px;white-space:nowrap}
+.chip{font-size:12px;font-weight:700;letter-spacing:0;line-height:28px;padding:0 14px;border-radius:20px;background:#f7f7f7;color:#080808}
+.wave{width:33px;display:flex;align-items:center;justify-content:center;gap:3px;margin-left:3px}
+.wave i{width:3px;border-radius:3px;background:#fff;height:6px}
+.wave i:nth-child(2){height:15px}
+.wave i:nth-child(3){height:23px}
+.wave i:nth-child(4){height:12px}
+.wave i:nth-child(5){height:5px}
+.wave i{animation:pulse 3.8s ease-in-out infinite alternate}
+.wave i:nth-child(even){animation-delay:-2s}
+@keyframes pulse{to{transform:scaleY(.6)}}
+.more{margin-left:auto;display:flex;gap:3px}
+.more:before,.more:after{content:"";width:3px;height:3px;border-radius:50%;background:#aaa}
+.open .more:after{display:none}
+.open .more:before{width:12px;height:2px;border-radius:2px}
+.details{display:none;padding:0 21px 17px}
+.open .details{display:block}
+ol{margin:0 0 12px;padding:7px 0 2px;border-top:1px solid #303030;list-style:none}
+li{height:36px;display:flex;align-items:center;gap:15px;color:#b4b4b4;font-size:14px}
+li b{width:18px;text-align:center;font-size:12px;letter-spacing:0}
+li:nth-child(2){font-weight:600;color:#fff}
+li:nth-child(2) b{background:white;color:#050505;border-radius:50%;height:18px;line-height:18px}
+.field{display:flex;align-items:center;gap:10px;border-radius:23px;height:42px;background:#202020;padding:0 8px 0 14px}
+input{flex:1;font-size:14px}
+input::placeholder{color:#bdbdbd}
+.field span{display:grid;place-items:center;width:27px;height:27px;background:#eee;color:#080808;border-radius:50%;font-size:18px;font-weight:600}
+.confirm{width:378px;padding:20px 21px}
+.question,.actions{display:flex;align-items:center}
+.question{font-size:18px;font-weight:600;letter-spacing:-.55px}
+small{font-size:12px;color:#bbb;font-weight:500;margin-left:auto}
+.actions{gap:9px;margin-top:19px}
+.actions button{height:36px;border-radius:20px;font-size:14px;font-weight:600;flex:1;background:#252525}
+.actions button:last-child{background:white;color:black;flex:1.35}
+.actions button:hover{box-shadow:0 0 0 2px #fff6}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<main></main>
+<script>
+const t=`<span class="wave" aria-label="Dinliyor"><i></i><i></i><i></i><i></i><i></i></span>YouTube'da the last of us gameplay ara…`;
+const states=[t,'<span class="chip">Görev</span>2/3 · Ara: the last of us gameplay','<span class="chip">Sohbet</span>Evet, seni duyuyorum.',t];
+const panel=`<div class="details"><ol><li><b>✓</b>YouTube'u aç</li><li aria-current="step"><b>2</b>Ara: the last of us gameplay</li><li><b>3</b>İlk videoyu aç</li></ol><label class="field"><input placeholder="Komut yaz…" aria-label="Komut yaz"><span>↑</span></label></div>`;
+for(let n=0;n<10;n++){
+let k=n>>1,s=document.createElement('section');
+if(n%2)s.innerHTML='<div class="scene" aria-hidden="true">'+Array.from({length:25},(_,i)=>`<i style="width:${100+i*137%350}px;margin-left:${28+i%5*23}px"></i>`).join('')+'</div>';
+let content=k===4?`<div class="question">Gönder'e tıklayayım mı?<small>8 sn</small></div><div class="actions"><button>İptal</button><button>Onayla</button></div>`:`<button class="line" aria-expanded="${k===3}">${states[k]}<span class="more"></span></button>${panel}`;
+s.innerHTML+=`<article class="ink ${k===3?'open':k===4?'confirm':''}">${content}</article>`;
+document.querySelector('main').append(s);
+}
+document.querySelectorAll('.line').forEach(b=>b.onclick=()=>b.setAttribute('aria-expanded',b.parentElement.classList.toggle('open')));
+document.querySelectorAll('.actions button').forEach(b=>b.onclick=()=>b.closest('article').querySelector('small').textContent=b.textContent==='İptal'?'İptal edildi':'Onaylandı');
+</script>
+</body>
+</html>

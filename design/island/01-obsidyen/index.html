@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920">
+<title>LocalDive — 01 Obsidyen</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap');
+*{box-sizing:border-box}
+body{margin:0;width:1920px;background:#111;font:14px Inter,"Segoe UI",sans-serif;color:white;letter-spacing:-.25px}
+main{display:grid;grid-template-columns:1fr 1fr;gap:2px}
+section{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:flex-start;justify-content:center;padding:40px 0;height:145px}
+section:nth-child(7),section:nth-child(8){height:322px}
+section:nth-child(n+9){height:214px}
+section:nth-child(odd){background:radial-gradient(ellipse at 68% -12%,#fffef4 0 12%,transparent 49%),linear-gradient(155deg,#b5ccce,#e9ede2 48%,#fbdfbb)}
+section:nth-child(odd):before,section:nth-child(odd):after{content:"";position:absolute;z-index:-1;width:118%;height:290px;left:-28%;top:44%;border-radius:48%;transform:rotate(-12deg);background:linear-gradient(170deg,#f9f5e9 12%,#b0c1b6 37%,#77948b 60%,#425d58);box-shadow:0 -8px 30px #fff7}
+section:nth-child(odd):after{left:35%;top:64%;transform:rotate(12deg);background:linear-gradient(162deg,#e6d2ad,#99a99a 35%,#536d64 60%)}
+section:nth-child(even){background:#17191c}
+.scene{position:absolute;inset:0;z-index:-1;overflow:hidden;background:repeating-linear-gradient(90deg,transparent 0 73px,#ffffff06 74px 75px)}
+.scene i{display:block;height:6px;margin:10px 0;border-radius:2px;opacity:.65;background:linear-gradient(90deg,#ae9690 0 12%,transparent 12% 14%,#828f9b 14% 34%,transparent 34% 36%,#bbb9a1 36% 51%,transparent 51% 53%,#738c81 53% 78%,transparent 78% 80%,#81858b 80%);box-shadow:485px 0 #74798055}
+.glass{width:428px;border-radius:24px;background:linear-gradient(112deg,#111113eF,#030304e8 65%,#121214eF);backdrop-filter:blur(24px) saturate(0);box-shadow:0 10px 26px #0003,0 2px 5px #0003,inset 0 1px 0 #ffffff65,inset 0 -1px 0 #ffffff20;border:1px solid #ffffff32;position:relative}
+.glass:before{content:"";position:absolute;top:-1px;left:7%;width:62%;height:1px;background:linear-gradient(90deg,transparent,#fff9 23%,#fff2 77%,transparent);pointer-events:none}
+button,input{font:inherit;color:inherit;border:0;background:none;letter-spacing:inherit}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid white;outline-offset:2px}
+.line{height:44px;padding:0 18px;display:flex;align-items:center;gap:13px;width:100%;text-align:left;white-space:nowrap}
+.wave{display:flex;gap:3px;align-items:center;width:23px;height:20px}
+.wave i{width:2px;height:5px;background:#fff;border-radius:3px;animation:breathe 3.4s ease-in-out infinite alternate}
+.wave i:nth-child(2){height:12px;animation-delay:-1s}
+.wave i:nth-child(3){height:17px;animation-delay:-2s}
+.wave i:nth-child(4){height:9px;animation-delay:-1.4s}
+.wave i:last-child{height:4px}
+@keyframes breathe{to{transform:scaleY(.55);opacity:.72}}
+.chev{margin-left:auto;width:7px;height:7px;border-right:1.4px solid #bbb;border-bottom:1.4px solid #bbb;transform:rotate(45deg) translateY(-2px)}
+.open .chev{transform:rotate(225deg) translateY(-2px)}
+.chip{padding:5px 10px;background:#ffffff15;border:1px solid #ffffff1e;border-radius:20px;font-size:12px;font-weight:500;line-height:13px}
+.step{color:#c5c5c8;font-variant-numeric:tabular-nums}
+.details{display:none;padding:0 12px 12px}
+.open .details{display:block}
+ol{list-style:none;margin:0 5px 12px;padding:11px 0 0;border-top:1px solid #ffffff1c}
+li{display:flex;align-items:center;gap:13px;height:35px;color:#b6b6bb;font-size:13px}
+li b{display:grid;place-items:center;width:19px;height:19px;border-radius:50%;border:1px solid #ffffff48;font-size:10px;font-weight:500}
+li:nth-child(2){color:white;font-weight:500}
+li:nth-child(2) b{background:white;color:#090909}
+.field{display:flex;align-items:center;background:#ffffff0e;border:1px solid #ffffff20;height:42px;border-radius:15px;padding:0 12px}
+input{width:100%;outline:none}
+input::placeholder{color:#bcbcc1}
+.field span{font-size:18px;color:#ccc}
+.confirm{padding:20px;width:390px}
+.question,.actions{display:flex;align-items:center;gap:9px}
+.question{font-size:16px;font-weight:500}
+small{margin-left:auto;font-size:12px;font-weight:400;color:#ccc}
+.actions{margin-top:20px;justify-content:flex-end}
+.actions button{padding:10px 22px;border-radius:25px;font-size:13px;font-weight:500;background:#ffffff12;border:1px solid #ffffff1c}
+.actions button:last-child{background:#f6f6f6;color:#111}
+.actions button:hover{box-shadow:0 0 0 2px #ffffff50}
+section:has(.open){height:322px}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<main></main>
+<script>
+const wave='<span class="wave" aria-label="Dinliyor"><i></i><i></i><i></i><i></i><i></i></span>';
+const transcript=wave+"YouTube'da the last of us gameplay ara…";
+const lines=[transcript,'<span class="chip">Görev</span><span><span class="step">2/3 · </span>Ara: the last of us gameplay</span>','<span class="chip">Sohbet</span>Evet, seni duyuyorum.',transcript];
+const details=`<div class="details"><ol><li><b>✓</b>YouTube'u aç</li><li aria-current="step"><b>2</b>Ara: the last of us gameplay</li><li><b>3</b>İlk videoyu aç</li></ol><label class="field"><input placeholder="Komut yaz…" aria-label="Komut yaz"><span>↵</span></label></div>`;
+const confirmCard=`<article class="glass confirm"><div class="question">Gönder'e tıklayayım mı?<small>8 sn</small></div><div class="actions"><button>İptal</button><button>Onayla</button></div></article>`;
+for(let n=0;n<10;n++){
+let k=n>>1,s=document.createElement('section');
+if(n%2)s.innerHTML='<div class="scene" aria-hidden="true">'+Array.from({length:25},(_,i)=>`<i style="width:${100+i*137%350}px;margin-left:${28+i%5*23}px"></i>`).join('')+'</div>';
+s.innerHTML+=k===4?confirmCard:`<article class="glass ${k===3?'open':''}"><button class="line" aria-expanded="${k===3}">${lines[k]}<span class="chev"></span></button>${details}</article>`;
+document.querySelector('main').append(s);
+}
+document.querySelectorAll('.line').forEach(b=>b.onclick=()=>b.setAttribute('aria-expanded',b.parentElement.classList.toggle('open')));
+document.querySelectorAll('.actions button').forEach(b=>b.onclick=()=>{let a=b.closest('article');a.querySelector('small').textContent=b.textContent==='İptal'?'İptal edildi':'Onaylandı';});
+</script>
+</body>
+</html>

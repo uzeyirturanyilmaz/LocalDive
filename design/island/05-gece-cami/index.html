@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920">
+<title>LocalDive — 05 Gece camı</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+*{box-sizing:border-box}
+body{margin:0;width:1920px;background:#111;font:500 14px "Plus Jakarta Sans","Segoe UI",sans-serif;letter-spacing:-.3px;color:white}
+main{display:grid;grid-template-columns:1fr 1fr;gap:2px}
+section{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:flex-start;justify-content:center;padding:40px 0;height:145px}
+section:nth-child(7),section:nth-child(8),section:has(.open){height:344px}
+section:nth-child(n+9){height:225px}
+section:nth-child(odd){background:radial-gradient(ellipse at 68% -12%,#fffef4 0 12%,transparent 49%),linear-gradient(155deg,#b5ccce,#e9ede2 48%,#fbdfbb)}
+section:nth-child(odd):before,section:nth-child(odd):after{content:"";position:absolute;z-index:-1;width:118%;height:290px;left:-28%;top:44%;border-radius:48%;transform:rotate(-12deg);background:linear-gradient(170deg,#f9f5e9 12%,#b0c1b6 37%,#77948b 60%,#425d58);box-shadow:0 -8px 30px #fff7}
+section:nth-child(odd):after{left:35%;top:64%;transform:rotate(12deg);background:linear-gradient(162deg,#e6d2ad,#99a99a 35%,#536d64 60%)}
+section:nth-child(even){background:#17191c}
+.scene{position:absolute;inset:0;z-index:-1;overflow:hidden;background:repeating-linear-gradient(90deg,transparent 0 73px,#ffffff06 74px 75px)}
+.scene i{display:block;height:6px;margin:10px 0;border-radius:2px;opacity:.65;background:linear-gradient(90deg,#ae9690 0 12%,transparent 12% 14%,#828f9b 14% 34%,transparent 34% 36%,#bbb9a1 36% 51%,transparent 51% 53%,#738c81 53% 78%,transparent 78% 80%,#81858b 80%);box-shadow:485px 0 #74798055}
+.stack{position:relative;width:446px;isolation:isolate}
+.stack:before{content:"";position:absolute;inset:5px 8px -4px;z-index:-1;background:linear-gradient(110deg,#2121239c,#080809b0 50%,#5353558c);backdrop-filter:blur(17px) saturate(0);border:1px solid #ffffff57;border-radius:21px;box-shadow:0 9px 24px #0004,inset 0 -2px 3px #fff2;transition:transform .5s ease}
+.stack:hover:before{transform:translateY(2px) scaleX(.993)}
+.front{position:relative;border-radius:21px;border:1px solid #ffffff34;background:linear-gradient(125deg,#18181aeF,#0b0b0de9 62%,#19191bdF);backdrop-filter:blur(20px) saturate(0);box-shadow:0 2px 6px #0005,inset 0 1px 1px #ffffff36}
+.front:before{content:"";position:absolute;pointer-events:none;top:0;left:15%;width:70%;height:1px;background:linear-gradient(90deg,transparent,#fff5,transparent)}
+button,input{font:inherit;letter-spacing:inherit;color:inherit;background:none;border:0}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid white;outline-offset:2px}
+.line{height:42px;display:flex;align-items:center;gap:12px;padding:0 16px 0 12px;width:100%;white-space:nowrap}
+.mic{width:24px;height:24px;display:grid;place-items:center;position:relative}
+.mic:before,.mic:after{content:"";position:absolute;width:11px;height:11px;border-radius:50%;border:1px solid #fff8;transform:translateX(-3px);background:#ffffff20}
+.mic:after{transform:translateX(3px);border-color:white;background:#ffffff55;animation:drift 4.5s ease-in-out infinite alternate}
+@keyframes drift{to{transform:translateX(1px);opacity:.75}}
+.chip{height:25px;display:flex;align-items:center;gap:7px;padding:0 11px;background:#ffffff12;border:1px solid #ffffff25;border-radius:9px;font-size:12px;font-weight:600}
+.chip svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round}
+.handle{width:15px;height:5px;display:block;border-top:1px solid #ddd;border-bottom:1px solid #aaa;margin-left:auto}
+.open .handle{border-bottom:none;height:1px}
+.details{display:none;padding:0 9px 9px}
+.open .details{display:block}
+.plan{padding:10px 12px;background:linear-gradient(150deg,#ffffff10,#ffffff06);border-radius:15px;border:1px solid #ffffff17}
+ol{list-style:none;margin:0;padding:0}
+li{height:35px;display:flex;align-items:center;gap:13px;font-size:13px;color:#c4c4c8}
+li b{font-size:11px;font-weight:600;width:19px;height:19px;line-height:18px;text-align:center;border:1px solid #fff4;border-radius:7px}
+li:nth-child(2){font-weight:600;color:#fff}
+li:nth-child(2) b{background:#eee;color:#111}
+.track{display:flex;gap:4px;margin:7px 0 1px}
+.track i{flex:1;height:2px;border-radius:3px;background:#ffffff28}
+.track i:first-child{background:#fff}
+.track i:nth-child(2){background:linear-gradient(90deg,#fff 50%,#ffffff28 50%)}
+.field{display:flex;align-items:center;margin-top:8px;padding:0 13px;height:42px;border-radius:14px;background:#0004;border:1px solid #ffffff24}
+input{flex:1;font-size:13px}
+input::placeholder{color:#bbb}
+.field span{font-size:17px;color:#ddd}
+.confirm{width:400px}
+.confirm .front{padding:17px 18px}
+.question,.actions{display:flex;align-items:center;gap:10px}
+.question{font-size:16px;font-weight:600}
+small{margin-left:auto;color:#ccc;font-size:12px;font-weight:500;font-variant-numeric:tabular-nums}
+.actions{margin-top:19px;justify-content:flex-end}
+.actions button{height:36px;font-size:13px;font-weight:600;padding:0 21px;border:1px solid #ffffff28;border-radius:12px;background:#ffffff0e}
+.actions button:last-child{color:#111;background:#f4f4f3;display:flex;align-items:center;gap:8px}
+.actions button:last-child:before{content:"";width:7px;height:7px;background:#348567;border-radius:50%}
+.actions button:hover{outline:1px solid #fff9}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.stack:hover:before{transform:none}}
+</style>
+</head>
+<body>
+<main></main>
+<script>
+const t=`<span class="mic" aria-label="Dinliyor"></span>YouTube'da the last of us gameplay ara…`;
+const task='<svg viewBox="0 0 16 16"><path d="M2 4l2 2 3-4M9 4h5M2 10l2 2 3-4m2 2h5"/></svg>';
+const chat='<svg viewBox="0 0 16 16"><path d="M4 2h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7l-4 2v-2a2 2 0 0 1-1-2V4a2 2 0 0 1 2-2Z"/></svg>';
+const states=[t,`<span class="chip">${task}Görev</span>2/3 · Ara: the last of us gameplay`,`<span class="chip">${chat}Sohbet</span>Evet, seni duyuyorum.`,t];
+const panel=`<div class="details"><div class="plan"><ol><li><b>✓</b>YouTube'u aç</li><li aria-current="step"><b>2</b>Ara: the last of us gameplay</li><li><b>3</b>İlk videoyu aç</li></ol><div class="track" aria-hidden="true"><i></i><i></i><i></i></div></div><label class="field"><input placeholder="Komut yaz…" aria-label="Komut yaz"><span>↵</span></label></div>`;
+for(let n=0;n<10;n++){
+let k=n>>1,s=document.createElement('section');
+if(n%2)s.innerHTML='<div class="scene" aria-hidden="true">'+Array.from({length:25},(_,i)=>`<i style="width:${100+i*137%350}px;margin-left:${28+i%5*23}px"></i>`).join('')+'</div>';
+let content=k===4?`<div class="question">Gönder'e tıklayayım mı?<small>8 sn</small></div><div class="actions"><button>İptal</button><button>Onayla</button></div>`:`<button class="line" aria-expanded="${k===3}">${states[k]}<span class="handle"></span></button>${panel}`;
+s.innerHTML+=`<article class="stack ${k===3?'open':k===4?'confirm':''}"><div class="front">${content}</div></article>`;
+document.querySelector('main').append(s);
+}
+document.querySelectorAll('.line').forEach(b=>b.onclick=()=>b.setAttribute('aria-expanded',b.closest('article').classList.toggle('open')));
+document.querySelectorAll('.actions button').forEach(b=>b.onclick=()=>b.closest('article').querySelector('small').textContent=b.textContent==='İptal'?'İptal edildi':'Onaylandı');
+</script>
+</body>
+</html>
