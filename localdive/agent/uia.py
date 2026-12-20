@@ -6,8 +6,12 @@ import time
 from collections import deque
 from ctypes import wintypes
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from . import screen
+
+if TYPE_CHECKING:
+    from .world import WindowInfo
 
 INTERACTIVE = {
     "ButtonControl", "EditControl", "HyperlinkControl", "MenuItemControl", "TabItemControl", "CheckBoxControl",
@@ -22,10 +26,31 @@ class Element:
     name: str
     control_type: str
     rect: tuple[int, int, int, int]  # left, top, right, bottom in screen pixels
+    automation_id: str = ""
+    window: WindowInfo | None = None
 
     @property
     def center(self) -> tuple[int, int]:
         return (self.rect[0] + self.rect[2]) // 2, (self.rect[1] + self.rect[3]) // 2
+
+
+def element_at(x: int, y: int) -> Element | None:
+    """Resolve a screen pixel with UI Automation's ElementFromPoint."""
+    from .world import window_at_point
+
+    try:
+        import uiautomation as auto
+
+        screen.dpi_aware()
+        with auto.UIAutomationInitializerInThread():
+            c = auto.ControlFromPoint(x, y)
+            if c is None:
+                return None
+            r = c.BoundingRectangle
+            return Element(0, (c.Name or "").strip(), c.ControlTypeName.removesuffix("Control"),
+                           (r.left, r.top, r.right, r.bottom), c.AutomationId or "", window_at_point(x, y))
+    except Exception:
+        return None
 
 
 def focused_elements(limit: int = 80, budget_s: float = 1.2) -> list[Element]:
@@ -71,7 +96,7 @@ def focused_elements(limit: int = 80, budget_s: float = 1.2) -> list[Element]:
 
 def _class_name(hwnd: int) -> str:
     buf = ctypes.create_unicode_buffer(256)
-    ctypes.windll.user32.GetClassNameW(hwnd, buf, 256)
+    ctypes.windll.user32.GetClassNameW(wintypes.HWND(hwnd), buf, 256)
     return buf.value
 
 

@@ -1,5 +1,9 @@
+import pytest
+
 from localdive.agent.policy import PolicyContext, check
 from localdive.agent.types import Action
+from localdive.agent.uia import Element
+from localdive.agent.world import WindowInfo
 
 
 def test_browser_new_tab_hotkey_allowed():
@@ -51,3 +55,37 @@ def test_policy_hotkeys():
     assert check(Action("hotkey", keys=["win", "r"]), CTX).kind == "block"
     assert check(Action("hotkey", keys=["ctrl", "l"]), CTX).kind == "allow"
     assert check(Action("hotkey", keys=["win"]), CTX).kind == "allow"
+
+
+CHROME = WindowInfo(1, "Chrome", "chrome.exe", (0, 0, 1920, 1040), 0, False, True, True)
+
+
+@pytest.mark.parametrize("name, automation_id", [("Close", ""), ('"Kapat"', ""), ("", "TitleBarCloseButton")])
+def test_close_button_hit_needs_confirmation(name, automation_id):
+    hit = Element(0, name, "Button", (100, 90, 110, 105), automation_id, CHROME)
+    verdict = check(Action("click", x=500, y=500, target="Not Defteri"), PolicyContext(hit=hit))
+    assert (verdict.kind, verdict.reason) == ("confirm", "Pencereyi kapat: Chrome")
+
+
+def test_caption_fallback_and_client_area():
+    action = Action("click", x=500, y=500)
+    assert check(action, PolicyContext(point=(1897, 20), point_window=CHROME)).kind == "confirm"
+    assert check(action, PolicyContext(point=(1897, 70), point_window=CHROME)).kind == "allow"
+    hit = Element(0, "Simge Durumuna Küçült", "Button", (1770, 0, 1820, 45), window=CHROME)
+    assert check(action, PolicyContext(hit=hit, point=(1800, 20))).kind == "allow"
+
+
+@pytest.mark.parametrize("action", [
+    Action("type", text="merhaba", target="Not Defteri"),
+    Action("type", text="merhaba", thought="Not Defteri'ne yazıyorum"),
+    Action("click", x=400, y=400, target="mesaj kutusu"),
+])
+def test_typing_requires_the_named_app(action):
+    claude = WindowInfo(2, "Claude", "claude.exe", (0, 0, 1200, 900), 0, False, False, True)
+    notepad = WindowInfo(3, "Not Defteri", "notepad.exe", (0, 0, 1200, 900), 0, False, False, True)
+    subgoal = "Not Defterine merhaba yaz"
+    verdict = check(action, PolicyContext(said_text="merhaba", foreground=claude, subgoal=subgoal))
+    assert verdict.kind == "block"
+    assert verdict.reason == ("Ön plandaki pencere 'Claude' (claude.exe); 'not defteri' değil. "
+                              "Önce doğru pencereyi aç.")
+    assert check(action, PolicyContext(said_text="merhaba", foreground=notepad, subgoal=subgoal)).kind == "allow"

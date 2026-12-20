@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from localdive.agent import executor
+from localdive.agent import executor, uia
 from localdive.agent.loop import REPEATED, STOPPED, Agent
 from localdive.agent.types import Action
 from localdive.agent.uia import Element
@@ -25,10 +25,16 @@ class FakeLLM:
     def __init__(self, script, subgoals=("a", "b"), on_call=None):
         self.script, self.subgoals, self.on_call, self.calls = list(script), list(subgoals), on_call, 0
         self.messages = []
+        self.verifications = []
+        self.verification_results = []
 
     def chat(self, messages, schema=None, max_tokens=256, timeout=120):
         if schema and "subgoals" in schema.get("properties", {}):
             return json.dumps({"subgoals": self.subgoals}), {}
+        if schema and "complete" in schema.get("properties", {}):
+            self.verifications.append(messages)
+            result = self.verification_results.pop(0) if self.verification_results else (True, "Tamamlandığı görünüyor")
+            return json.dumps(dict(zip(("complete", "evidence"), result))), {}
         self.calls += 1
         self.messages.append(messages)
         if self.on_call:
@@ -40,10 +46,15 @@ class FakeWorld:
     def __init__(self, size=(1920, 1080), elements=()):
         self.img = Image.new("RGB", size, (30, 30, 30))
         self.elements = list(elements)
+        self.foreground = WindowInfo(1, "Notepad", "notepad.exe", (100, 100, 900, 700), 0, False, False, True)
 
     def snapshot(self):
-        w = WindowInfo(1, "Notepad", "notepad.exe", (100, 100, 900, 700), 0, False, False, True)
-        return Snapshot(frame=self.img, windows=[w], elements=self.elements, ts=time.time())
+        return Snapshot(frame=self.img, windows=[self.foreground], elements=self.elements, ts=time.time())
+
+
+@pytest.fixture(autouse=True)
+def offline_hit_test(monkeypatch):
+    monkeypatch.setattr(uia, "element_at", lambda x, y: None)
 
 
 class Sink:
@@ -81,7 +92,9 @@ def test_reflection_nudge_instead_of_block():
     script = [click, click, click, act("hotkey", keys=["win"]), act("done"), act("click", x=100, y=100), act("done")]
     agent, sink, calls = make(script)
     res = agent.run("a ve b yap", "a ve b yap")
-    assert res.ok and res.reason == "Tamamlandı"
+    assert res.ok and res.reason == "Tamamlandı: Tamamlandığı görünüyor"
+    assert [messages[0]["content"][-1]["text"].split(". Look")[0] for messages in agent.llm.verifications] == [
+        "Task: a", "Task: a ve b yap"]
     assert [a.kind for a, _ in calls] == ["click", "click", "click", "hotkey", "click"]
     assert all(r.status == "executed" for r in res.steps)
     assert "REFLECT" not in prompt(agent, 2)
@@ -267,6 +280,68 @@ def test_loop_max_steps():
     agent = Agent(FakeLLM(script), s, sink, world=FakeWorld(), execute=lambda a, xy: None, sleep=lambda s: None)
     res = agent.run("x", "x")
     assert not res.ok and "Adım" in res.reason
+
+
+def test_done_verification_failure_allows_recovery_with_new_frame():
+    world = FakeWorld()
+
+    def execute(action, xy):
+        world.img = Image.new("RGB", world.img.size, "white")
+
+    agent, _, _ = make([act("done"), act("type", text="merhaba", target="Not Defteri"), act("done")],
+                       world=world, execute=execute, subgoals=())
+    agent.llm.verification_results = [(False, "Boş belge"), (True, "Belgede merhaba yazıyor")]
+    result = agent.run("Not Defteri'ne merhaba yaz")
+    assert result.ok and result.reason == "Tamamlandı: Belgede merhaba yazıyor"
+    assert [r.status for r in result.steps] == ["blocked", "executed", "executed"]
+    assert "Verification failed: Boş belge" in prompt(agent, 2)
+    before, after = (m[0]["content"] for m in agent.llm.verifications)
+    assert before[0]["text"] == after[0]["text"] == "NOW" and before[1] != after[1]
+
+
+def test_unverified_subgoal_stays_current_and_counts_toward_step_limit():
+    agent, sink, _ = make([act("done"), act("done")])
+    agent.settings.max_steps = 2
+    agent.llm.verification_results = [(False, "Eksik"), ("true", "Geçersiz yanıt")]
+    result = agent.run("a ve b yap")
+    assert not result.ok and result.reason == "Adım sınırı aşıldı"
+    assert [r.subgoal for r in result.steps] == [0, 0]
+    assert [p["current"] for t, p in sink.events if t == "plan"] == [0]
+    assert [m[0]["content"][-1]["text"].split(". Look")[0] for m in agent.llm.verifications] == [
+        "Task: a", "Task: a"]
+
+
+def test_wrong_app_is_rechecked_after_model_call_and_reported_to_model():
+    world = FakeWorld()
+
+    def switch_foreground(n):
+        if n == 1:
+            world.foreground = WindowInfo(2, "Claude", "claude.exe", (0, 0, 1920, 1080), 0, False, True, True)
+
+    agent, _, calls = make([act("type", text="merhaba", target="Not Defteri"), act("fail")],
+                           world=world, on_call=switch_foreground, subgoals=())
+    result = agent.run("Not Defteri'ne merhaba yaz")
+    assert not result.ok and not calls
+    assert result.steps[0].reason in prompt(agent, 2)
+    assert "Foreground window: Claude (claude.exe), rect (0, 0, 1920, 1080)" in prompt(agent, 2)
+
+
+@pytest.mark.parametrize("model_x, screen_x", [(988, 1897), (1000, 1919)])
+def test_close_hit_at_mapped_screen_point_requires_confirmation(monkeypatch, model_x, screen_x):
+    world = FakeWorld()
+    points = []
+
+    def hit(x, y):
+        points.append((x, y))
+        return Element(0, "Kapat", "Button", (1880, 0, 1920, 40), window=world.foreground)
+
+    monkeypatch.setattr(uia, "element_at", hit)
+    agent, sink, calls = make([act("click", x=model_x, y=19, target="Ara"), act("fail")],
+                              world=world, confirm=0.01, subgoals=())
+    result = agent.run("ara")
+    assert points == [(screen_x, 21)] and not calls
+    assert result.steps[0].status == "declined"
+    assert [p["label"] for t, p in sink.events if t == "confirm"] == ["Pencereyi kapat: Notepad"]
 
 
 # ------------------------------------------------------------------ executor with a fake SendInput layer

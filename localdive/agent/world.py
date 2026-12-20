@@ -7,7 +7,7 @@ import threading
 import time
 from collections import deque
 from ctypes import wintypes
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from PIL import Image
@@ -19,6 +19,10 @@ screen.dpi_aware()
 _u = ctypes.windll.user32
 _dwm = ctypes.windll.dwmapi
 _u.GetForegroundWindow.restype = wintypes.HWND
+_u.WindowFromPoint.argtypes = (wintypes.POINT,)
+_u.WindowFromPoint.restype = wintypes.HWND
+_u.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+_u.GetAncestor.restype = wintypes.HWND
 
 
 @dataclass
@@ -41,6 +45,17 @@ class Snapshot:
     elements: list[Element] = field(default_factory=list)
     ts: float = 0.0
     frame_ts: float = 0.0
+
+    @property
+    def foreground(self) -> WindowInfo | None:
+        return next((w for w in self.windows if w.focused), None)
+
+    def window_at(self, x: int, y: int) -> WindowInfo | None:
+        for w in sorted(self.windows, key=lambda w: w.z):
+            l, t, r, b = w.rect
+            if not w.minimized and l <= x < r and t <= y < b:
+                return w
+        return None
 
 
 def _title(h: int) -> str:
@@ -74,6 +89,19 @@ def _process(h: int) -> str:
     return _proc_cache[pid.value]
 
 
+def _window_info(h: int, z: int, focused: bool, title: str | None = None) -> WindowInfo:
+    return WindowInfo(h, _title(h) if title is None else title, _process(h), _rect(h), z,
+                      bool(_u.IsIconic(wintypes.HWND(h))), bool(_u.IsZoomed(wintypes.HWND(h))), focused)
+
+
+def window_at_point(x: int, y: int) -> WindowInfo | None:
+    h = _u.WindowFromPoint(wintypes.POINT(x, y))
+    root = _u.GetAncestor(h, 2) if h else None  # GA_ROOT
+    if root and uia._class_name(root) in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+        return None
+    return _window_info(root, 0, root == _u.GetForegroundWindow()) if root else None
+
+
 def list_windows(own_pid_ok: bool = True) -> list[WindowInfo]:
     """Visible, titled, non-cloaked top-level windows, top of z-order first."""
     found: list[WindowInfo] = []
@@ -96,9 +124,7 @@ def list_windows(own_pid_ok: bool = True) -> list[WindowInfo]:
             ex = _u.GetWindowLongW(wintypes.HWND(h), -20)
             if ex & 0x80 and not ex & 0x40000:  # tool window without app-window flag
                 return True
-            found.append(WindowInfo(h, title, _process(h), _rect(h), len(found),
-                                    bool(_u.IsIconic(wintypes.HWND(h))), bool(_u.IsZoomed(wintypes.HWND(h))),
-                                    h == fg))
+            found.append(_window_info(h, len(found), h == fg, title))
         except Exception:
             pass
         return True
@@ -168,12 +194,20 @@ class World:
         return self.capture_count / dt if dt > 0 else 0.0
 
     # ----------------------------------------------------------------- public
+    def window_at(self, x: int, y: int) -> WindowInfo | None:
+        return window_at_point(x, y)
+
     def snapshot(self) -> Snapshot:
         with self._lock:
             frames = list(self._changed)
-            fg = self._fg_key[0] if self._fg_key else 0
+            fg = _u.GetForegroundWindow()
+            wins = list(self._windows)
+            if not any(w.hwnd == fg and w.focused for w in wins):
+                wins = [replace(w, focused=False) if w.focused else w for w in wins if w.hwnd != fg]
+                if fg:
+                    wins.insert(0, _window_info(fg, 0, True))
             els = list(self._elements) if self._elements_hwnd == fg else []  # never another window's elements
-            return Snapshot(frame=self._frame, prev_frames=frames[:-1][-2:], windows=list(self._windows),
+            return Snapshot(frame=self._frame, prev_frames=frames[:-1][-2:], windows=wins,
                             elements=els, ts=time.time(), frame_ts=self._frame_ts)
 
     # ----------------------------------------------------------------- threads

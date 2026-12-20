@@ -9,6 +9,7 @@ import os
 import threading
 import time
 from collections import deque
+from dataclasses import replace
 from typing import Callable, Protocol
 
 from PIL import Image
@@ -20,6 +21,11 @@ SENT = (1280, 720)
 WALL_CLOCK_S = 300
 STOPPED = "Kullanıcı durdurdu"
 REPEATED = "Aynı eylem son 8 adımda 5 kez önerildi. Başka bir yol dene."
+VERIFY_SCHEMA = {
+    "type": "object",
+    "properties": {"complete": {"type": "boolean"}, "evidence": {"type": "string"}},
+    "required": ["complete", "evidence"],
+}
 SYSTEM = """You control a Windows PC. Reply with one JSON action per step.
 In observation, describe NOW and whether the last action produced its expected effect. Set previous_expectation_met when you can tell.
 Use thought to reason about what to do and expectation to describe the visible result you expect.
@@ -118,6 +124,8 @@ class Agent:
         return f"({round(l * 1000 / w)},{round(t * 1000 / h)})-({round(r * 1000 / w)},{round(b * 1000 / h)})"
 
     def _screen_context(self, snap, size) -> str:
+        fg = snap.foreground
+        foreground = f"{fg.title} ({fg.process}), rect {fg.rect}" if fg else "(none)"
         wins = "\n".join(
             f"  {i + 1}. '{w.title[:60]}' [{w.process}] {self._rel(w.rect, size)}"
             f"{' (minimized)' if w.minimized else ''}{' (maximized)' if w.maximized else ''}"
@@ -125,7 +133,8 @@ class Agent:
         els = "\n".join(
             f"  [{e.id}] {e.control_type} '{e.name}' center "
             f"({round(e.center[0] * 1000 / size[0])},{round(e.center[1] * 1000 / size[1])})" for e in snap.elements)
-        return (f"Open windows in NOW (top first, coordinates 0-1000):\n{wins or '  (none)'}\n"
+        return (f"Foreground window: {foreground}\n"
+                f"Open windows in NOW (top first, coordinates 0-1000):\n{wins or '  (none)'}\n"
                 f"Clickable elements of the focused window in NOW:\n{els or '  (none)'}")
 
     @staticmethod
@@ -133,6 +142,37 @@ class Agent:
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         return base64.b64encode(buf.getvalue()).decode()
+
+    def _verify(self, task: str) -> tuple[bool, str]:
+        snap = self.world.snapshot()
+        frame = snap.frame if snap.frame is not None else screen.capture()
+        img = frame.resize(SENT, Image.Resampling.LANCZOS) if frame.size != SENT else frame
+        raw, _ = self.llm.chat([{"role": "user", "content": [
+            {"type": "text", "text": "NOW"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + self._png_b64(img)}},
+            {"type": "text", "text": f"Task: {task}. Look at the screen. Is the task actually complete? "
+             "Reply JSON {complete: bool, evidence: str}"},
+        ]}], schema=VERIFY_SCHEMA, max_tokens=256)
+        try:
+            result = json.loads(raw)
+        except json.JSONDecodeError:
+            result = None
+        if isinstance(result, dict) and type(result.get("complete")) is bool:
+            evidence = result.get("evidence")
+            if isinstance(evidence, str) and evidence.strip():
+                return result["complete"], evidence.strip()
+        return False, "Geçerli doğrulama kanıtı alınamadı."
+
+    def _policy_context(self, said, last_typed, goal, point, typing_click=False) -> policy.PolicyContext:
+        hit = uia.element_at(*point) if point is not None else None
+        snap = self.world.snapshot()
+        window_at = getattr(self.world, "window_at", snap.window_at)
+        return policy.PolicyContext(
+            said_text=said, last_typed=last_typed, foreground_is_dialog=self.is_dialog(),
+            hit=hit, foreground=snap.foreground, point=point,
+            point_window=window_at(*point) if point is not None and (hit is None or hit.window is None) else None,
+            subgoal=goal, typing_click=typing_click,
+        )
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
@@ -282,20 +322,32 @@ class Agent:
                 history.append(f"step {index}: replanned remaining goals: {subgoals}")
                 self.events.emit("plan", steps=subgoals.copy(), current=sg)
                 continue
-            elif action.kind == "done" and subgoals and sg < len(subgoals) - 1:
-                history.append(f"step {index}: sub-goal {sg + 1} done: {subgoals[sg]}")
+            elif action.kind == "done":
+                intermediate = bool(subgoals and sg < len(subgoals) - 1)
+                complete, evidence = self._verify(subgoals[sg] if intermediate else command)
+                lat = (time.perf_counter() - t) * 1000
+                if self._stop.is_set():
+                    return False, STOPPED
+                if not complete:
+                    why = f"Verification failed: {evidence}"
+                    history.append(why)
+                    rec("blocked")
+                    continue
                 rec()
+                if not intermediate:
+                    return True, f"Tamamlandı: {evidence}"
+                history.append(f"step {index}: sub-goal {sg + 1} done: {subgoals[sg]}")
                 sg += 1
                 policy_blocks = 0
                 self.events.emit("plan", steps=subgoals.copy(), current=sg)
                 continue
-            elif action.kind in ("done", "fail"):
+            elif action.kind == "fail":
                 rec("executed")
-                if action.kind == "done":
-                    return True, "Tamamlandı"
                 return False, "Model başaramadı" + (f": {action.thought}" if action.thought else "")
             else:
-                if action.kind == "type" and not action.text.strip() and action.x and action.y:
+                typing_click = action.kind == "type" and not action.text.strip() and bool(
+                    action.element is not None or (action.x and action.y))
+                if typing_click:
                     action.kind = "click"
                 # resolve the target against THIS step's snapshot
                 if action.kind in actions.POINTER or action.kind == "type":
@@ -304,12 +356,19 @@ class Agent:
                         if el is None:
                             status, why = "blocked", f"unknown element {action.element}"
                         else:
-                            screen_xy = el.center
+                            x, y = el.center
+                            if 0 <= x < size[0] and 0 <= y < size[1]:
+                                screen_xy = el.center
+                            else:
+                                status, why = "blocked", "Öğe yakalanan ekranın dışında."
                     elif (action.x is not None and action.y is not None and 0 <= action.x <= 1000
                           and 0 <= action.y <= 1000 and (action.kind in actions.POINTER or (action.x and action.y))):
-                        screen_xy = actions.map_point(action.x, action.y, profile, SENT, size)
+                        x, y = actions.map_point(action.x, action.y, profile, SENT, size)
+                        screen_xy = min(x, size[0] - 1), min(y, size[1] - 1)
                 if status != "blocked":
-                    verdict = policy.check(action, policy.PolicyContext(said, last_typed, self.is_dialog()))
+                    goal = subgoals[sg] if subgoals else command
+                    ctx = self._policy_context(said, last_typed, goal, screen_xy, typing_click)
+                    verdict = policy.check(action, ctx)
                     if verdict.kind == "block":
                         status, why = "blocked", verdict.reason
                         policy_block = True
@@ -317,13 +376,27 @@ class Agent:
                         status, why = "blocked", REPEATED
                     elif verdict.kind in ("confirm", "confirm_text"):
                         if verdict.kind == "confirm":
-                            okc = self._ask("action", self._label(action), None)
+                            label = verdict.reason if verdict.reason.startswith(policy.CLOSE_LABEL) else self._label(action)
+                            okc = self._ask("action", label, None)
                         else:
                             okc = self._ask("text", self._label(action), action.text)
                         if self._stop.is_set():
                             return False, STOPPED
                         if okc:
                             status = "confirmed"
+                            current = self._policy_context(said, last_typed, goal, screen_xy, typing_click)
+                            refreshed = policy.check(action, current)
+                            before = (ctx.hit.window if ctx.hit else None) or ctx.point_window
+                            after = (current.hit.window if current.hit else None) or current.point_window
+                            if refreshed.kind == "block":
+                                status, why = "blocked", refreshed.reason
+                                policy_block = True
+                            elif refreshed != verdict or ((before.hwnd if before else None)
+                                                          != (after.hwnd if after else None)):
+                                status, why = "blocked", "Onay sırasında hedef değişti."
+                            elif action.kind == "type" and verdict.reason.startswith(policy.CLOSE_LABEL):
+                                # Closing can focus a different window. Leave typing to the next step.
+                                action = replace(action, kind="click", text="")
                         else:
                             status, why = "declined", "user declined: " + (verdict.reason or action.target)
             if status in ("blocked", "declined"):
@@ -334,14 +407,30 @@ class Agent:
                     return False, "Üst üste 3 engellenen eylem"
                 continue
 
-            policy_blocks = 0
             if self._stop.is_set():
                 return False, STOPPED
-            if action.kind == "type":
-                last_typed = action.text
             self.events.emit("step", index=index, label=self._label(action),
                              target={"x": screen_xy[0], "y": screen_xy[1]} if screen_xy else None)
-            self.execute(action, screen_xy)
+            if action.kind == "type":
+                if screen_xy is not None:
+                    self.execute(replace(action, kind="click", text=""), screen_xy)
+                    self.sleep(0.35)
+                if self._stop.is_set():
+                    return False, STOPPED
+                refreshed = policy.check(action, self._policy_context(said, last_typed, goal, None))
+                if refreshed.kind == "block":
+                    why = refreshed.reason
+                    rec("blocked")
+                    history.append(f"step {index}: blocked: {why}")
+                    policy_blocks += 1
+                    if policy_blocks >= 3:
+                        return False, "Üst üste 3 engellenen eylem"
+                    continue
+                last_typed = action.text
+                self.execute(action, None)
+            else:
+                self.execute(action, screen_xy)
+            policy_blocks = 0
             rec(status)
             prev_frame, prev_image = snap.frame, now_image
             pending = f"step {index}: {self._describe(action)} on '{action.target}' | expected: {expectation}"
