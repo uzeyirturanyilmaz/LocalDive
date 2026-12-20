@@ -1,0 +1,13 @@
+models/
+tools/
+.venv/
+agent/runs/
+agent/voice/
+bench/results/
+logs/
+data/
+regression/results/
+__pycache__/
+*.pyc
+*.log
+.pytest_cache/

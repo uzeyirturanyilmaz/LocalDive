@@ -1,0 +1,15 @@
+[project]
+name = "localdive"
+version = "0.1.0"
+description = "Local, voice-driven computer-use assistant for Windows"
+requires-python = ">=3.11"
+
+[tool.setuptools.packages.find]
+include = ["localdive*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "gpu: needs the RTX GPU / real models (run on the real machine)",
+  "desktop: drives or reads the real Windows desktop",
+]

@@ -1,0 +1,287 @@
+{
+  "settings": {
+    "png": "settings.png",
+    "targets": [
+      {
+        "id": "gear",
+        "bbox": [
+          30,
+          30,
+          68,
+          68
+        ],
+        "instruction": "Click the settings icon"
+      },
+      {
+        "id": "title",
+        "bbox": [
+          330,
+          90,
+          730,
+          132
+        ],
+        "instruction": "'Ayarlar' ba?l???na t?kla"
+      },
+      {
+        "id": "search",
+        "bbox": [
+          330,
+          150,
+          830,
+          194
+        ],
+        "instruction": "Click the search box"
+      },
+      {
+        "id": "wifi",
+        "bbox": [
+          330,
+          235,
+          980,
+          293
+        ],
+        "instruction": "'Wi-Fi' sat?r?na t?kla"
+      },
+      {
+        "id": "bluetooth",
+        "bbox": [
+          330,
+          315,
+          980,
+          373
+        ],
+        "instruction": "Click Bluetooth"
+      },
+      {
+        "id": "toggle",
+        "bbox": [
+          1100,
+          250,
+          1142,
+          274
+        ],
+        "instruction": "Click the Wi-Fi switch"
+      },
+      {
+        "id": "privacy",
+        "bbox": [
+          330,
+          410,
+          980,
+          468
+        ],
+        "instruction": "'Gizlilik' sat?r?n? a?"
+      },
+      {
+        "id": "save",
+        "bbox": [
+          1120,
+          920,
+          1240,
+          968
+        ],
+        "instruction": "'Kaydet' d??mesine t?kla"
+      },
+      {
+        "id": "cancel",
+        "bbox": [
+          980,
+          920,
+          1100,
+          968
+        ],
+        "instruction": "'?ptal' d??mesine t?kla"
+      }
+    ]
+  },
+  "explorer": {
+    "png": "explorer.png",
+    "targets": [
+      {
+        "id": "back",
+        "bbox": [
+          24,
+          20,
+          62,
+          58
+        ],
+        "instruction": "Click back"
+      },
+      {
+        "id": "address",
+        "bbox": [
+          300,
+          20,
+          950,
+          62
+        ],
+        "instruction": "Click the address bar"
+      },
+      {
+        "id": "search",
+        "bbox": [
+          1240,
+          20,
+          1760,
+          62
+        ],
+        "instruction": "Click the search box"
+      },
+      {
+        "id": "home",
+        "bbox": [
+          40,
+          130,
+          240,
+          174
+        ],
+        "instruction": "'Giri?' sat?r?na t?kla"
+      },
+      {
+        "id": "downloads",
+        "bbox": [
+          40,
+          195,
+          240,
+          239
+        ],
+        "instruction": "Click Downloads"
+      },
+      {
+        "id": "docs",
+        "bbox": [
+          300,
+          180,
+          1000,
+          238
+        ],
+        "instruction": "'Belgeler' klas?r?n? se?"
+      },
+      {
+        "id": "pictures",
+        "bbox": [
+          300,
+          260,
+          1000,
+          318
+        ],
+        "instruction": "Click Resimler"
+      },
+      {
+        "id": "folder",
+        "bbox": [
+          300,
+          340,
+          1000,
+          398
+        ],
+        "instruction": "'Projeler' klas?r?ne t?kla"
+      },
+      {
+        "id": "menu",
+        "bbox": [
+          1830,
+          20,
+          1868,
+          58
+        ],
+        "instruction": "Click the menu icon"
+      }
+    ]
+  },
+  "mail": {
+    "png": "mail.png",
+    "targets": [
+      {
+        "id": "logo",
+        "bbox": [
+          30,
+          25,
+          125,
+          67
+        ],
+        "instruction": "Click Mail"
+      },
+      {
+        "id": "compose",
+        "bbox": [
+          30,
+          105,
+          210,
+          155
+        ],
+        "instruction": "'Yeni ileti' d??mesine t?kla"
+      },
+      {
+        "id": "drafts",
+        "bbox": [
+          30,
+          235,
+          220,
+          277
+        ],
+        "instruction": "Click Taslaklar"
+      },
+      {
+        "id": "to",
+        "bbox": [
+          330,
+          120,
+          1250,
+          166
+        ],
+        "instruction": "Click the recipient field"
+      },
+      {
+        "id": "subject",
+        "bbox": [
+          330,
+          195,
+          1250,
+          241
+        ],
+        "instruction": "'Konu' alan?na t?kla"
+      },
+      {
+        "id": "body",
+        "bbox": [
+          330,
+          275,
+          1380,
+          695
+        ],
+        "instruction": "Click the message body"
+      },
+      {
+        "id": "send",
+        "bbox": [
+          330,
+          740,
+          450,
+          788
+        ],
+        "instruction": "'G?nder' d??mesine t?kla"
+      },
+      {
+        "id": "attach",
+        "bbox": [
+          480,
+          746,
+          516,
+          782
+        ],
+        "instruction": "Click the attachment icon"
+      },
+      {
+        "id": "priority",
+        "bbox": [
+          550,
+          746,
+          586,
+          782
+        ],
+        "instruction": "Click the priority icon"
+      }
+    ]
+  }
+}

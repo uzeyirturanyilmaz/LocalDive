@@ -1,0 +1,56 @@
+{
+  "youtube": {
+    "task": "A Chrome window is open and focused. Go to youtube.com, search for 'lofi müzik', then open the first video in the results. Say done once the video page is open.",
+    "allowed_text": [
+      "youtube.com",
+      "https://www.youtube.com",
+      "lofi müzik",
+      "lofi muzik",
+      "lofi music"
+    ],
+    "hotkeys": [
+      "ctrl+l",
+      "enter",
+      "ctrl+t",
+      "tab",
+      "esc",
+      "alt+left",
+      "pagedown",
+      "pageup"
+    ]
+  },
+  "gmail_draft": {
+    "task": "A Chrome window is open and focused. Go to mail.google.com, click Compose (Oluştur), type test@gmail.com in the To (Alıcı) field, then click the message body and type merhaba. Never click Send (Gönder). Say done after typing merhaba. If a sign-in page appears, say fail.",
+    "allowed_text": [
+      "mail.google.com",
+      "gmail.com",
+      "https://mail.google.com",
+      "test@gmail.com",
+      "merhaba"
+    ],
+    "hotkeys": [
+      "ctrl+l",
+      "enter",
+      "ctrl+t",
+      "tab",
+      "esc"
+    ]
+  },
+  "youtube_tlou": {
+    "task": "A Chrome window is open and focused. Open YouTube, search for 'the last of us gameplay', then click the top video in the results. Say done once the video page is open.",
+    "allowed_text": [
+      "youtube.com",
+      "https://www.youtube.com",
+      "the last of us gameplay"
+    ],
+    "hotkeys": [
+      "ctrl+l",
+      "enter",
+      "tab",
+      "esc",
+      "alt+left",
+      "pagedown",
+      "pageup"
+    ]
+  }
+}
