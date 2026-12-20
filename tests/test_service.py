@@ -16,6 +16,7 @@ from localdive.config import Settings
 from localdive.intent import SCHEMA
 from localdive.llm import LLMError
 from localdive.service import DoubleEsc, Service, is_stop_phrase
+from localdive.speech import Speech
 
 
 class FakeSpeech:
@@ -131,6 +132,10 @@ def wait(cond, t=3.0):
     return False
 
 
+def test_service_initializes_with_real_speech():
+    svc = Service(Settings(), FakeLLM(), Speech, FakeAgent)
+    assert isinstance(svc.speech, Speech)
+
 def test_command_flow_events(svc_plain):
     svc, agent = svc_plain
     c = Client(svc)
@@ -206,23 +211,52 @@ def test_bare_dur_stops_run():
         svc.close()
 
 
-def test_speech_during_run_is_ignored_but_typed_command_queues():
+def test_speech_without_wake_during_run_is_ignored_but_typed_command_queues():
     svc, agent = make("block")
     try:
         c = Client(svc)
         svc.speech.on_final("hey LocalDive, birinci", 1.0)
         assert agent.started.wait(2)
-        svc.speech.on_final("hey LocalDive, ikinci", 1.0)
         svc.speech.on_final("Zayvun arkasından yakalıyor", 1.0)
         svc.submit("üçüncü")
         m = c.pump(lambda m: m["type"] == "queued", 2)
         assert m["text"] == "üçüncü"
+        assert not agent.stopped.is_set()
         agent.release.set()
         assert wait(lambda: agent.runs == ["birinci", "üçüncü"])
         time.sleep(0.2)
         assert agent.runs == ["birinci", "üçüncü"]
     finally:
         svc.close()
+
+
+@pytest.mark.parametrize("said", ["Hey Local Dive, ikinci", "hey LocalDive, ikinci"])
+def test_wake_command_during_run_replaces_it(said):
+    svc, agent = make("block")
+    try:
+        svc.speech.on_final("Hey Local Dive, birinci", 1.0)
+        assert agent.started.wait(2)
+        assert agent.runs == ["birinci"]
+        svc.speech.on_final(said, 1.0)
+        assert agent.stopped.wait(2)
+        assert wait(lambda: agent.runs == ["birinci", "ikinci"])
+    finally:
+        svc.close()
+
+
+@pytest.mark.parametrize(("said", "command"), [
+    ("Hey Local Dive, open Google!", "open Google!"),
+    ("Hey, Local Dive, gizli sekme aç", "gizli sekme aç"),
+    ("Local Dive, Spotify'dan Ahmet Kaya çal", "Spotify'dan Ahmet Kaya çal"),
+])
+def test_two_word_wake_phrase_is_not_split(svc_plain, said, command):
+    svc, agent = svc_plain
+    svc.speech.on_final(said, 1.0)
+    assert wait(lambda: agent.runs == [command])
+
+
+def test_two_word_wake_stop_phrase():
+    assert is_stop_phrase("Local Dive, dur", task_running=True)
 
 
 def test_background_speech_never_opens_listening(svc_plain):

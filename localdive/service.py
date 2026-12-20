@@ -54,15 +54,8 @@ def _foreground_scope(snapshot) -> tuple[str, str | None]:
 
 
 def wake_split(text: str) -> tuple[bool, str]:
-    """Like speech.wake_split but takes the SHORTEST matching wake phrase, so short commands
-    ("hey LocalDive, aç") are not swallowed by the fuzzy match. Falls back to speech.wake_split."""
-    words = text.split()
-    for start in range(0, min(3, len(words))):
-        for n in range(1, min(4, len(words) - start) + 1):
-            chunk = re.sub(r"[^a-zçğıöşü]", "", "".join(words[start:start + n]).casefold())
-            chunk = chunk.removeprefix("hey").removeprefix("hay")
-            if chunk and max(difflib.SequenceMatcher(None, chunk, w).ratio() for w in WAKE) >= 0.72:
-                return True, " ".join(words[start + n:]).lstrip(" ,.!")
+    """speech.wake_split: the best-matching wake phrase wins, so "Hey Local Dive, aç" -> "aç".
+    (A shortest-match version here split it into "Hey Local" + "Dive, aç".)"""
     return _speech_wake_split(text)
 
 
@@ -141,8 +134,6 @@ class Service:
         self._threads: list[threading.Thread] = []
         self._worker_thread: threading.Thread | None = None
         self.speech = speech_factory(settings, self._on_partial, self._on_final, lambda lvl: None)
-        if hasattr(self.speech, "on_speech_start"):
-            self.speech.on_speech_start = self._barge_in
 
     # ------------------------------------------------------------------ outgoing
     def _send(self, msg: dict) -> None:
@@ -255,9 +246,12 @@ class Service:
             active = self._busy
             listening = now < self._listen_until
         if active:
-            # While a run is going, speech can only stop it; nothing is queued from the microphone.
+            # While a run is going, speech without the wake word is ignored (background, talking to
+            # someone else). "Dur" stops; "LocalDive, <new command>" replaces the current run.
             if is_stop_phrase(text, self._task_active):
                 self._voice_stop(now)
+            elif wake and cmd.strip():
+                self._interrupt(cmd.strip(), now)
             else:
                 log.info("ignored during run: %r", text)
             return
@@ -274,6 +268,16 @@ class Service:
             log.info("command: %r", cmd)
             self._send({"type": P.TRANSCRIPT, "text": cmd, "final": True})
             self.submit(cmd, now)
+
+    def _interrupt(self, cmd: str, speech_end: float) -> None:
+        log.info("interrupt with: %r", cmd)
+        self._send({"type": P.TRANSCRIPT, "text": cmd, "final": True})
+        self.stop()  # cancels the run and clears the queue
+        with self._lock:
+            if self._busy:
+                self._queue.append((cmd, speech_end))
+            else:
+                self._start_worker((cmd, speech_end))
 
     # ------------------------------------------------------------------ runs
     def submit(self, cmd: str, speech_end: float | None = None) -> None:
