@@ -12,3 +12,5 @@ __pycache__/
 *.log
 .pytest_cache/
 .cloudex-tmp*/
+/LocalDive.exe
+/launcher/localdive.ico

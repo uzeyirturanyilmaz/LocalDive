@@ -50,8 +50,7 @@ def set_click_through(hwnd: int, enabled: bool) -> None:
 
 
 def startup_command(root: Path) -> str:
-    script = root / "LocalDive.ps1"
-    return f'powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{script}"'
+    return f'"{root / "LocalDive.exe"}"'
 
 
 def startup_enabled() -> bool:
