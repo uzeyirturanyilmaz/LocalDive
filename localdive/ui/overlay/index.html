@@ -1,99 +1,121 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="tr">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>LocalDive</title>
 <style>
+/* Google Fonts DM Sans, bundled for Qt's local page and offline use. */
+@font-face{font-family:"DM Sans";font-style:normal;font-weight:400 700;font-display:swap;src:url(dm-sans-latin-ext.woff2) format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"DM Sans";font-style:normal;font-weight:400 700;font-display:swap;src:url(dm-sans-latin.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 *{box-sizing:border-box}
 html,body{background:transparent}
-body{margin:0;overflow:hidden;color:#202631;font:14px "Segoe UI Variable Text","Segoe UI",sans-serif;user-select:none}
-button,input{font:inherit;color:inherit;border:0;background:none}
-button{cursor:pointer;border-radius:8px}
-button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid #64eaff;outline-offset:2px}
-svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}
-.row{display:flex;align-items:center;gap:10px}
-.fill{flex:1;min-width:0}
-[hidden]{display:none!important}
-#island{--accent:#64f1d2;position:absolute;top:10px;left:50%;transform:translateX(-50%);width:min(516px,96vw);z-index:2;border-radius:25px;font-size:15px;color:#f2f6fa}
-#skin{position:absolute;inset:0;z-index:-1;border-radius:inherit;transform-origin:top left;background:linear-gradient(110deg,#202732f7,#10151df7);backdrop-filter:blur(25px);box-shadow:0 12px 38px #07142140,0 2px 7px #06152544,inset 0 0 0 1px #ffffff26}
-#head{height:54px;padding:0 10px 0 18px;gap:11px;white-space:nowrap;touch-action:none;cursor:default}
-#status{font-weight:600;font-size:16px;text-align:left;padding:0;height:100%;color:var(--accent);overflow:hidden;text-overflow:ellipsis}
-#intent{font-size:11px;color:#b9c5d2;border:1px solid #ffffff26;border-radius:10px;padding:3px 7px;max-width:110px;overflow:hidden;text-overflow:ellipsis}
-#brand{font-weight:650;letter-spacing:-.4px;border-right:1px solid #ffffff33;padding-right:13px;color:#f2f6fa}
-#level{color:var(--accent);height:24px;gap:3px}
-#level i{width:3px;height:var(--h);border-radius:3px;background:currentColor}
-#level.live i{animation:speak .58s ease-in-out infinite alternate;animation-delay:var(--d)}
-@keyframes speak{from{transform:scaleY(.22)}to{transform:scaleY(1.15)}}
-#level svg{width:23px;height:23px}
-.spinner{animation:spin 1.3s linear infinite}
-@keyframes spin{to{transform:rotate(360deg)}}
-#fold{padding:5px;color:#b9c5d2;display:flex}
-#fold:hover,#command button:hover{background:#ffffff19}
-#island.mini{width:min(var(--small),96vw);border-radius:19px}
-.mini #head{height:42px;padding:0 17px}
-.mini #brand,.mini #fold,.mini #body{display:none}
-.mini #status{color:white;font-size:15px}
-#body{padding:0 18px 17px;transform-origin:top}
-#reply{margin:2px 0 13px;max-height:144px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;line-height:22px;scrollbar-width:thin}
-#quote{align-items:flex-start;font-weight:500;font-size:17px;line-height:24px;margin:2px 0 13px}
-#quote svg{color:var(--accent);margin-top:4px}
-#quote span{overflow-wrap:anywhere}
-#plan,#ask{background:#ffffff09;border:1px solid #ffffff15;border-radius:11px;padding:11px 13px;margin-bottom:12px}
-summary{cursor:pointer;list-style:none;font-size:16px;font-weight:600}
-details[open] summary svg{transform:rotate(180deg)}
-#count,#ask strong{color:var(--accent)}
-#progress{display:flex;gap:5px;margin-top:10px}
-#progress i{height:4px;flex:1;background:#ffffff24;border-radius:4px}
-#progress .done{background:var(--accent)}
-#progress .current{background:linear-gradient(90deg,var(--accent) 56%,#ffffff24 56%)}
-ol{margin:9px 0 0;padding-left:22px;color:#becbd6;line-height:25px;max-height:200px;overflow:auto;scrollbar-width:thin}
-li[aria-current]{color:var(--accent)}
-#command{height:44px;background:#0b10186b;border:1px solid #ffffff38;border-radius:11px;padding:0 6px 0 14px}
-#command:focus-within{border-color:var(--accent)}
-#command input{outline:none;user-select:text;font-size:15px}
-input::placeholder{color:#b2bdc9}
-#command button{display:grid;place-items:center;width:34px;height:34px;color:var(--accent)}
-#ask button,#resume{padding:8px 16px;background:#ffffff14;font-weight:600}
-#ask #yes,#resume{background:var(--accent);color:#101923}
-#ask button:disabled{opacity:.45;cursor:default}
-#resume{font-size:14px;padding:6px 11px}
-#ask .row{margin-top:10px}
-#askText{margin-top:8px;background:#0b10186b;border:1px solid #ffffff1c;border-radius:8px;padding:8px 10px;font-size:14px;line-height:20px;color:#e6edf5;max-height:96px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;scrollbar-width:thin}
-#island:not(.mini)[data-state="1"] #status{white-space:normal;line-height:20px;height:auto;overflow-wrap:anywhere}
-#island:not(.mini)[data-state="1"] #head{height:auto;min-height:54px;padding-block:10px}
-#head,#body{position:relative}
-#time{color:#becbd6}
+body{margin:0;overflow:hidden;user-select:none}
+#island{position:absolute;top:10px;left:50%;transform:translateX(-50%);width:min(422px,96vw);z-index:2;border-radius:25px;font:500 15px "DM Sans","Segoe UI",sans-serif;letter-spacing:-.35px;color:#fff}
+#skin{position:absolute;inset:0;z-index:-1;border-radius:inherit;transform-origin:top left;background:linear-gradient(180deg,#181818 0,#080808 8px,#050505f9 25px);backdrop-filter:blur(12px);box-shadow:0 6px 18px #0003,0 1px 3px #0004}
+#skin:before{content:"";position:absolute;pointer-events:none;top:0;left:19px;right:19px;height:1px;background:linear-gradient(90deg,transparent,#fff9 18%,#fff5 60%,transparent)}
+button,input{font:inherit;color:inherit;letter-spacing:inherit;border:0;background:none}
+button,summary{cursor:pointer}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid white;outline-offset:2px}
 button{transition:transform .25s cubic-bezier(.32,.72,0,1),opacity .25s}
 button:active{transform:scale(.97)}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.row{display:flex;align-items:center}
+.fill{flex:1;min-width:0}
+[hidden]{display:none!important}
+#head{height:46px;gap:14px;width:100%;padding:0 19px 0 9px;white-space:nowrap;touch-action:none}
+#status{height:100%;padding:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#island:not(.mini):is([data-state="1"],[data-state="3"]) #head{height:auto;min-height:46px;padding-block:7px}
+#island:not(.mini):is([data-state="1"],[data-state="3"]) #status{white-space:normal;overflow-wrap:anywhere}
+#intent{flex:none;font-size:12px;font-weight:700;letter-spacing:0;line-height:28px;padding:0 14px;border-radius:20px;background:#f7f7f7;color:#080808;max-width:122px;overflow:hidden;text-overflow:ellipsis}
+#level{width:33px;flex:none;justify-content:center;gap:3px;margin-left:3px}
+#level i{width:3px;border-radius:3px;background:#fff;height:6px}
+#level i:nth-child(2){height:15px}
+#level i:nth-child(3){height:23px}
+#level i:nth-child(4){height:12px}
+#level i:nth-child(5){height:5px}
+#level.live i{animation:pulse 3.8s ease-in-out infinite alternate}
+#level.live i:nth-child(even){animation-delay:-2s}
+@keyframes pulse{to{transform:scaleY(.6)}}
+.spinner{display:flex;animation:spin 1.3s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+#fold{display:flex;align-items:center;justify-content:center;gap:3px;width:20px;height:26px;padding:0;flex:none}
+#fold:before,#fold:after{content:"";width:3px;height:3px;border-radius:50%;background:#aaa}
+#island:not(.mini) #fold:after{display:none}
+#island:not(.mini) #fold:before{width:12px;height:2px;border-radius:2px}
+#stop{display:grid;place-items:center;width:34px;height:34px;flex:none;padding:0;border-radius:50%;margin-left:-10px;margin-right:-13px}
+#stop:before{content:"";grid-area:1/1;width:19px;height:19px;border:1px solid #fff;border-radius:50%}
+#stop:after{content:"";grid-area:1/1;width:7px;height:7px;border-radius:1px;background:#fff}
+#stop:hover{background:#ffffff19}
+#stop:focus-visible{outline-offset:0}
+#resume{font-size:14px;font-weight:600;background:white;color:black;padding:0 12px;height:28px;border-radius:20px;flex:none}
+#body{padding:0 21px 17px;transform-origin:top}
+.mini #body{display:none}
+#reply,#quote{margin:0 0 12px;max-height:144px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;line-height:22px;scrollbar-width:thin}
+#quote{color:#b4b4b4}
+#plan{position:relative;border-top:1px solid #303030;margin:0 0 12px}
+summary{list-style:none;gap:6px;color:#b4b4b4;font-size:14px;padding:7px 0 2px}
+summary::-webkit-details-marker{display:none}
+#plan[open] summary{position:absolute;right:0;top:7px;padding:0;opacity:0}
+#plan:hover summary,#plan summary:focus-visible{opacity:1}
+#plan[open] summary #count,#plan[open] summary #action{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#plan[open] summary svg{transform:rotate(180deg)}
+#progress{display:flex;gap:5px;margin:6px 0}
+#progress i{height:4px;flex:1;background:#252525;border-radius:4px}
+#progress .done{background:#aaa}
+#progress .current{background:linear-gradient(90deg,#fff 56%,#252525 56%)}
+#plan[open] #progress{display:none}
+ol{margin:0;padding:7px 0 2px;list-style:none;max-height:200px;overflow:auto;scrollbar-width:thin}
+li{min-height:36px;display:flex;align-items:center;gap:15px;color:#b4b4b4;font-size:14px;overflow-wrap:anywhere;padding-right:22px}
+li::before{content:attr(data-number);width:18px;flex:none;text-align:center;font-size:12px;font-weight:700;letter-spacing:0}
+li[aria-current]{font-weight:600;color:#fff}
+li[aria-current]::before{background:white;color:#050505;border-radius:50%;height:18px;line-height:18px}
+#command{gap:10px;border-radius:23px;height:42px;background:#202020;padding:0 8px 0 14px}
+#command input{flex:1;font-size:14px;user-select:text}
+input::placeholder{color:#bdbdbd}
+#command button{display:grid;place-items:center;width:27px;height:27px;background:#eee;color:#080808;border-radius:50%;font-size:18px;font-weight:600;padding:0}
+#island.confirm{width:min(378px,96vw)}
+.confirm #head{position:absolute;top:12px;right:8px;width:auto;height:34px;padding:0;z-index:1}
+.confirm #head > :not(#stop){display:none}
+.confirm #stop{margin:0}
+.confirm #body{padding:20px 21px}
+.question,.actions{display:flex;align-items:center}
+.question{font-size:18px;font-weight:600;letter-spacing:-.55px;gap:10px;padding-right:29px;min-height:23px}
+#askLabel{text-align:left;font-weight:inherit;padding:0}
+small{font-size:12px;color:#bbb;font-weight:500;margin-left:auto;white-space:nowrap;align-self:flex-start;line-height:23px}
+.actions{gap:9px;margin-top:19px}
+.actions button{height:36px;border-radius:20px;font-size:14px;font-weight:600;flex:1;background:#252525}
+.actions button:last-child{background:white;color:black;flex:1.35}
+.actions button:hover{box-shadow:0 0 0 2px #fff6}
+.actions button:disabled{opacity:.45;cursor:default}
+#askText{margin-top:8px;background:#202020;border-radius:12px;padding:8px 10px;font-size:14px;line-height:20px;color:#fff;max-height:96px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;scrollbar-width:thin}
+.confirm:not(.editing) #body > :not(#ask){display:none}
+.confirm.editing #ask{margin-bottom:12px}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 <main id="island" class="mini" aria-label="LocalDive">
 <div id="skin"></div>
 <div id="head" class="row">
-<div id="level" class="row" aria-hidden="true"></div><span id="intent" hidden></span><span id="brand">LocalDive</span>
+<div id="level" class="row" aria-hidden="true"></div><span id="intent" hidden></span>
 <button id="status" class="fill" aria-live="polite" aria-controls="body"></button>
-<button id="resume">Devam et</button><button id="fold" title="Küçült"></button>
+<button id="resume">Devam et</button><button id="fold" type="button" aria-controls="body"></button>
+<button id="stop" type="button" aria-label="Durdur" title="Durdur (Esc Esc)" hidden></button>
 </div>
 <div id="body">
 <div id="quote" class="row"></div>
 <div id="reply" tabindex="0" aria-label="Yanıt" aria-live="polite" hidden></div>
 <details id="plan"><summary class="row"><span id="count"></span><span class="fill" id="action"></span><span id="chev"></span></summary><div id="progress"></div><ol id="steps"></ol></details>
-<div id="ask" hidden><strong id="askLabel"></strong><div id="askText" hidden></div>
-<div class="row"><span class="fill" id="time"></span><button id="no">İptal</button><button id="yes">Onayla</button></div></div>
-<form id="command" class="row"><input class="fill" id="input" placeholder="Komut yaz…" aria-label="Komut yaz" autocomplete="off"><button id="submit" type="submit" title="Komutu gönder"></button></form>
+<div id="ask" hidden><div class="question"><button type="button" id="askLabel" aria-controls="command"></button><small id="time"></small></div><div id="askText" hidden></div>
+<div class="actions"><button id="no">İptal</button><button id="yes">Onayla</button></div></div>
+<form id="command" class="row"><input class="fill" id="input" placeholder="Komut yaz…" aria-label="Komut yaz" autocomplete="off"><button id="submit" type="submit" title="Komutu gönder" aria-label="Komutu gönder">↑</button></form>
 </div></main>
 <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 <script src="bridge.js"></script>
 <script>
 const $=id=>document.getElementById(id)
 const paths={
-mic:'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z M5 11v1a7 7 0 0 0 14 0v-1M12 19v3',
-send:'M2 3l20 9-20 9 4-9zM6 12h15',
-up:'M5 15l7-7 7 7',down:'M5 9l7 7 7-7',
+down:'M5 9l7 7 7-7',
 reload:'M20 9a9 9 0 1 0 0 7M20 3v6h-6',
-pause:'M8 5v14M16 5v14',clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
-doc:'M5 2h9l5 5v15H5zM14 2v6h5',
-alert:'M12 3l10 18H2zM12 10v5M12 18h.01'
+pause:'M8 5v14M16 5v14',clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2'
 }
 const svg=s=>'<svg aria-hidden="true" viewBox="0 0 24 24">'+s+'</svg>'
 const icon=name=>svg('<path d="'+paths[name]+'"/>')
@@ -104,7 +126,7 @@ const S={state:undefined,prior:3,command:'',transcript:'',reply:'',intent:'',pla
 const bar=$('island'),input=$('input'),head=$('head')
 let collapsed=true,expandedByUser=false,miniTimer,idleTimer,interval,asleep=false
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
-$('fold').innerHTML=icon('up');$('chev').innerHTML=icon('down');$('submit').innerHTML=icon('send')
+$('chev').innerHTML=icon('down')
 
 function motion(el,frames,duration=350){
  if(!reduced.matches)el.animate(frames,{duration,easing:'cubic-bezier(.32,.72,0,1)'})
@@ -164,12 +186,13 @@ function stepLine(){
 function updateStatus(){
  const live=S.state===1&&S.transcript
  const showReply=S.reply&&S.state!==4
- bar.style.setProperty('--small',(showReply||live?420:[148,176,190,236,516,294,148,190][S.state]+(S.intent?100:0))+'px')
+ $('level').hidden=!!S.intent&&S.state!==1
  $('intent').hidden=!S.intent
- $('intent').textContent=S.intent
+ $('intent').textContent=S.intent.startsWith('Görev:')?'Görev':S.intent
  $('intent').title=S.intent
  $('status').textContent=collapsed&&showReply?S.reply:live?S.transcript:
-  collapsed&&S.state===3&&S.action?stepLine():names[S.state]
+  S.state===3&&S.action?(!collapsed&&S.command?S.command:stepLine()):names[S.state]
+ $('status').title=$('status').textContent
  $('reply').hidden=!showReply
  if($('reply').textContent!==S.reply)$('reply').textContent=S.reply
 }
@@ -177,12 +200,18 @@ function size(before){
  const mini=S.state!==4&&!expandedByUser
  if(!before&&mini!==collapsed)fadePrevious()
  before??=$('skin').getBoundingClientRect()
+ if(!expandedByUser&&S.confirm&&document.activeElement===input)$('askLabel').focus()
  if(mini&&!collapsed&&$('body').contains(document.activeElement))$('status').focus()
  collapsed=mini
  bar.classList.toggle('mini',collapsed)
  updateStatus()
  $('status').setAttribute('aria-expanded',!collapsed)
- $('fold').hidden=S.state===4
+ bar.classList.toggle('confirm',!!S.confirm)
+ bar.classList.toggle('editing',expandedByUser)
+ $('askLabel').setAttribute('aria-expanded',expandedByUser)
+ $('fold').setAttribute('aria-expanded',!collapsed)
+ $('fold').title=collapsed?'Genişlet':'Küçült'
+ $('fold').setAttribute('aria-label',$('fold').title)
  morph(before)
 }
 function quoteText(){
@@ -193,15 +222,15 @@ function quoteText(){
 // DOM refresh for the current data; callers handle motion.
 function refresh(){
  const n=S.state
- $('quote').innerHTML=icon(S.note&&S.noteErr?'alert':n===0?'mic':S.command?'doc':'mic')+'<span></span>'
- $('quote').lastChild.textContent=quoteText()
- $('quote').hidden=n===1||(!!S.reply&&n!==4&&!S.note)
+ $('quote').textContent=quoteText()
+ $('quote').hidden=!S.note&&(n===1||(!!S.reply&&n!==4)||n===3&&!!S.action)
  const total=S.plan.length,cur=Math.min(S.current,Math.max(total-1,0))
  $('plan').hidden=!total||n<2||n>=6
  $('count').textContent=total?(cur+1)+' / '+total:''
  $('action').textContent=S.action||S.plan[cur]||''
+ if(total&&!$('steps').children.length)$('plan').open=true
  $('steps').innerHTML=''
- S.plan.forEach((s,i)=>{const li=document.createElement('li');if(i===cur)li.setAttribute('aria-current','step');li.textContent=s;$('steps').append(li)})
+ S.plan.forEach((s,i)=>{const li=document.createElement('li');if(i===cur)li.setAttribute('aria-current','step');li.dataset.number=i<cur?'✓':i+1;li.textContent=s;$('steps').append(li)})
  $('progress').innerHTML=S.plan.map((s,i)=>'<i class="'+(i<cur?'done':i===cur?'current':'')+'"></i>').join('')
  const c=S.confirm
  $('ask').hidden=!c
@@ -212,16 +241,15 @@ function refresh(){
   $('askText').textContent=c.text||''
   $('yes').textContent=text?'Yaz':'Onayla'
  }
- updateStatus()
 }
 function update(){
  const before=$('skin').getBoundingClientRect()
  refresh()
- morph(before)
+ size(before)
 }
-function setNote(text,err){
+function setNote(text){
  clearTimeout(S.noteT)
- S.note=text;S.noteErr=!!err
+ S.note=text
  if(text)S.noteT=setTimeout(()=>{S.note='';update()},6000)
  if(S.state!==undefined){if(text&&!S.hidden){sleep(false);scheduleIdle()}update()}
 }
@@ -229,10 +257,10 @@ function startCountdown(sec){
  clearInterval(interval)
  let t=Math.max(0,Math.round(sec||8))
  $('yes').disabled=$('no').disabled=false
- $('time').textContent=t+' sn kaldı'
+ $('time').textContent=t+' sn'
  interval=setInterval(()=>{
   t--
-  $('time').textContent=t>0?t+' sn kaldı':'Süre doldu'
+  $('time').textContent=t>0?t+' sn':'Süre doldu'
   if(t<=0){clearInterval(interval);$('yes').disabled=true}
  },1000)
 }
@@ -250,11 +278,11 @@ function render(n){
  if(S.hidden){clearTimeout(miniTimer);expandedByUser=false}
  if(n!==4){clearInterval(interval);S.confirm=null}
  bar.dataset.state=n
- bar.style.setProperty('--accent',n===4?'#ffce83':n===5?'#c7d3e5':'#64f1d2')
+ $('stop').hidden=n<1||n>5
  $('resume').hidden=n!==5
  $('level').classList.toggle('live',n===1)
- $('level').innerHTML=n===3?svg('<circle cx="12" cy="12" r="9" stroke="#ffffff38" stroke-width="3"/><circle cx="12" cy="12" r="9" stroke-width="3" stroke-dasharray="32 60" transform="rotate(-90 12 12)"/><circle cx="12" cy="12" r="2" fill="currentColor"/>'):n===5?icon('pause'):n===4?icon('clock'):n===2?'<span class="spinner" style="display:flex">'+icon('reload')+'</span>':[8,17,23,13,19,8].map((h,i)=>'<i style="--h:'+h+'px;--d:-'+(i*.37)+'s"></i>').join('')
- $('plan').open=false
+ $('level').innerHTML=n===3?svg('<circle cx="12" cy="12" r="9" stroke="#ffffff38" stroke-width="3"/><circle cx="12" cy="12" r="9" stroke-width="3" stroke-dasharray="32 60" transform="rotate(-90 12 12)"/><circle cx="12" cy="12" r="2" fill="currentColor"/>'):n===5?icon('pause'):n===4?icon('clock'):n===2?'<span class="spinner">'+icon('reload')+'</span>':'<i></i>'.repeat(5)
+ $('plan').open=!!S.plan.length
  refresh()
  sleep(S.hidden)
  size(before)
@@ -273,12 +301,14 @@ function answer(ok){
 $('yes').onclick=()=>answer(true)
 $('no').onclick=()=>answer(false)
 $('resume').onclick=()=>LD.send({type:'resume'})
-$('fold').onclick=()=>expand(false)
+$('stop').onclick=e=>{e.stopPropagation();if(!$('stop').hidden)LD.send({type:'stop'})}
+$('fold').onclick=()=>{if(!asleep){expand(collapsed);if(!collapsed)input.focus()}}
+$('askLabel').onclick=()=>{expand(true);input.focus()}
 $('command').onsubmit=e=>{
  e.preventDefault()
  const text=input.value.trim()
  if(!text){input.focus();return}
- if(!S.connected){setNote('Servise bağlanılamadı, komut gönderilmedi.',true);return}
+ if(!S.connected){setNote('Servise bağlanılamadı, komut gönderilmedi.');return}
  input.value='';input.blur()
  S.command=text
  S.intent='';S.reply=''
@@ -295,7 +325,7 @@ $('plan').querySelector('summary').onclick=e=>{
 }
 input.oninput=()=>{expand(true);scheduleIdle()}
 bar.onkeydown=e=>{
- if(!asleep&&collapsed&&e.target===$('status')&&e.key.length===1&&e.key!==' '&&!(e.ctrlKey||e.metaKey||e.altKey)){
+ if(!asleep&&((collapsed&&e.target===$('status'))||(S.confirm&&e.target===$('askLabel')))&&e.key.length===1&&e.key!==' '&&!(e.ctrlKey||e.metaKey||e.altKey)){
   e.preventDefault()
   expand(true)
   input.focus()
@@ -304,7 +334,7 @@ bar.onkeydown=e=>{
  interact()
 }
 head.onclick=e=>{
- if(!asleep&&S.state!==4&&!e.target.closest('#fold,#resume')){
+ if(!asleep&&!S.confirm&&!e.target.closest('#fold,#resume,#stop')){
   expand(true)
   input.focus()
  }
@@ -345,7 +375,7 @@ LD.handler=m=>{
   startCountdown(m.timeout_s)
   break
  case 'queued':setNote('Sıraya alındı: '+(m.text||''));break
- case 'error':setNote(m.message||'Hata',true);break
+ case 'error':setNote(m.message||'Hata');break
  case 'ui_conn':
   S.connected=!!m.connected
   if(S.state===0)update()

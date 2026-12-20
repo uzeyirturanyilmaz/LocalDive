@@ -1,4 +1,4 @@
-"""Feeds every protocol message to the overlay page (headless) and checks the DOM."""
+﻿"""Feeds every protocol message to the overlay page (headless) and checks the DOM."""
 import json
 import sys
 from pathlib import Path
@@ -166,7 +166,7 @@ def test_reply_and_intent_in_mini_and_expanded_bar():
 
     _apply(page, {"type": "state", "state": "dinliyor"})
     assert _js(page, "$('level').classList.contains('live')") is True
-    assert _js(page, "$('level').children.length") == 6
+    assert _js(page, "$('level').children.length") == 5
     _apply(page, {"type": "reply", "text": reply, "lang": "tr"})
     assert _js(page, "LD.debug().collapsed") is True
     _js(page, "$('status').click(); 0")
@@ -180,7 +180,8 @@ def test_reply_and_intent_in_mini_and_expanded_bar():
     assert _js(page, "$('reply').hidden") is False
     _apply(page, {"type": "intent", "intent": "task", "label": "Görev: Not Defteri’ni aç"})
     assert _js(page, "$('reply').hidden") is True
-    assert _js(page, "$('intent').textContent") == "Görev: Not Defteri’ni aç"
+    assert _js(page, "$('intent').textContent") == "Görev"
+    assert _js(page, "intent.title") == "Görev: Not Defteri’ni aç"
     _apply(page, {"type": "state", "state": "dinliyor"})
     assert _js(page, "$('intent').hidden && $('reply').hidden") is True
     assert _js(page, "LD.debug().status") == "Dinliyor"
@@ -215,7 +216,7 @@ def test_mini_and_idle_timers_follow_user_interaction():
         _apply(page, {"type": "state", "state": state})
         _js(page, "$('island').dispatchEvent(new Event('pointerenter')); 0")
         assert _js(page, "$('island').classList.contains('mini')") is True
-        assert _js(page, "$('head').getBoundingClientRect().height") == 42
+        assert _js(page, "$('head').getBoundingClientRect().height") == 46
 
     _js(page, "$('status').click(); advance(3900); 0")
     _apply(page, {"type": "state", "state": "dusunuyor"})
@@ -245,6 +246,39 @@ def test_mini_and_idle_timers_follow_user_interaction():
     assert _js(page, "LD.debug().asleep") is True
     _apply(page, {"type": "state", "state": "dinliyor"})
     assert _js(page, "!LD.debug().asleep && LD.debug().collapsed") is True
+
+
+def test_overlay_stop_button():
+    page = _load(OVERLAY)
+    width = "$('stop').getBoundingClientRect().width"
+    assert _js(page, width) == 0
+    assert _js(page, "$('stop').getAttribute('aria-label')") == "Durdur"
+    assert _js(page, "$('stop').title") == "Durdur (Esc Esc)"
+
+    active = ("dinliyor", "dusunuyor", "uyguluyor", "onay", "duraklatildi")
+    for state in active:
+        _apply(page, {"type": "state", "state": state})
+        assert _js(page, width) == 34
+        if state == "onay":
+            _apply(page, {"type": "confirm", "id": "c1", "label": "Gönderilsin mi?"})
+        else:
+            assert _js(page, "LD.debug().collapsed") is True
+            _js(page, "$('stop').click(); 0")
+            assert _js(page, "LD.debug().collapsed") is True
+            _js(page, "$('status').click(); 0")
+        assert _js(page, "LD.debug().collapsed") is False
+        assert _js(page, width) == 34
+        _js(page, "$('stop').click(); 0")
+        assert _js(page, "LD.debug().collapsed") is False
+        if state != "onay":
+            _js(page, "$('fold').click(); 0")
+
+    for state in ("bosta", "gizli"):
+        _apply(page, {"type": "state", "state": state})
+        assert _js(page, width) == 0
+        _js(page, "$('stop').click(); 0")
+    out = json.loads(_js(page, "JSON.stringify(LD.outbox.filter(m=>m.type==='stop'))"))
+    assert out == [{"type": "stop"}] * (2 * len(active) - 1)
 
 
 def test_tray_page_maps_messages():
