@@ -49,8 +49,9 @@ def key(vk: int = 0, scan: int = 0, flags: int = 0) -> None:
 
 
 sleep = time.sleep  # replaced in tests
+injecting_until = 0.0  # monotonic deadline read by the Esc watcher
 
-_URLISH = re.compile(r"\.(com|org|net|google|tr)\b", re.I)
+_URLISH = re.compile(r"(?:https?://[^\s]+|(?:[a-z0-9-]+\.)+(?:com|org|net|google|tr)(?:[/:?#][^\s]*)?)", re.I)
 _SEARCHISH = re.compile(r"search|ara\b|arama|address|adres|url", re.I)
 
 
@@ -71,11 +72,42 @@ def _click(x: int, y: int, kind: str) -> None:
         mouse(0, 0, up)
 
 
+def _replaces_field(action: Action) -> bool:
+    return bool(_SEARCHISH.search(action.target) or _URLISH.fullmatch(action.text.strip()))
+
+
 def should_press_enter(action: Action) -> bool:
     """Auto-Enter rules ported from mini_agent: explicit trailing newline, search/address targets, URLs."""
     if action.text.endswith(("\n", "\r")):
         return True
-    return bool(_SEARCHISH.search(action.target) or _URLISH.search(action.text))
+    return _replaces_field(action)
+
+
+def _chord(codes: list[int]) -> None:
+    for code in codes:
+        key(code)
+    for code in reversed(codes):
+        key(code, flags=KEY_UP)
+
+
+def _send_keys(action: Action) -> None:
+    global injecting_until
+    injecting_until = float("inf")
+    try:
+        if action.kind == "hotkey":
+            codes = [VK.get(k) or (ord(k.upper()) if len(k) == 1 and k.isalnum() else None) for k in action.keys]
+            _chord([code for code in codes if code])
+        else:
+            if action.text.strip() and _replaces_field(action):
+                _chord([VK["ctrl"], ord("A")])
+            for c in action.text.rstrip("\r\n"):
+                key(scan=ord(c), flags=KEY_UNICODE)
+                key(scan=ord(c), flags=KEY_UNICODE | KEY_UP)
+                sleep(0.012)
+            if action.text.strip() and should_press_enter(action):
+                _chord([VK["enter"]])
+    finally:
+        injecting_until = time.monotonic() + 0.3
 
 
 def do(action: Action, screen_xy: tuple[int, int] | None) -> None:
@@ -84,24 +116,11 @@ def do(action: Action, screen_xy: tuple[int, int] | None) -> None:
         if screen_xy is None:
             raise ValueError("pointer action needs screen coordinates")
         _click(screen_xy[0], screen_xy[1], kind)
-    elif kind == "type":
-        if screen_xy is not None:
+    elif kind in ("type", "hotkey"):
+        if kind == "type" and screen_xy is not None:
             _click(screen_xy[0], screen_xy[1], "click")
             sleep(0.35)
-        for c in action.text.rstrip("\r\n"):
-            key(scan=ord(c), flags=KEY_UNICODE)
-            key(scan=ord(c), flags=KEY_UNICODE | KEY_UP)
-            sleep(0.012)
-        if action.text.strip() and should_press_enter(action):
-            key(0x0D)
-            key(0x0D, flags=KEY_UP)
-    elif kind == "hotkey":
-        codes = [VK.get(k) or (ord(k.upper()) if len(k) == 1 and k.isalnum() else None) for k in action.keys]
-        codes = [c for c in codes if c]
-        for c in codes:
-            key(c)
-        for c in reversed(codes):
-            key(c, flags=KEY_UP)
+        _send_keys(action)
     elif kind == "scroll":
         mouse(0, 0, WHEEL, 120 if action.direction == "up" else -120)
     # wait / done / fail: nothing to send

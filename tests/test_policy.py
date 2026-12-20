@@ -1,6 +1,10 @@
 from localdive.agent.policy import PolicyContext, check
 from localdive.agent.types import Action
 
+
+def test_browser_new_tab_hotkey_allowed():
+    assert check(Action("hotkey", keys=["ctrl", "t"]), PolicyContext()).kind == "allow"
+
 CTX = PolicyContext(said_text="YouTube'da lofi aç ve merhaba yaz")
 
 

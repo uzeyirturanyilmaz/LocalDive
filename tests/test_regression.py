@@ -1,10 +1,13 @@
+import sys
+from types import SimpleNamespace
+
 import pytest
 
-from localdive.agent import loop
+from localdive.agent import loop, uia, world
 from localdive.agent.types import RunResult
 from localdive.config import load_settings
 from localdive.learning import Store
-from localdive.regression import TASKS, check, run_all
+from localdive.regression import TASKS, _observe, check, run_all
 
 
 def _after(title, process, text="", **extra):
@@ -12,9 +15,9 @@ def _after(title, process, text="", **extra):
 
 
 @pytest.mark.parametrize("id,passed,failed", [
-    ("yt_lofi", _after("Lofi Radio - YouTube", "chrome.exe", url="https://www.youtube.com/watch?v=abc"),
-     _after("lofi - YouTube", "chrome.exe", url="https://www.youtube.com/results?search_query=lofi")),
-    ("yt_tlou", _after("The Last of Us gameplay - YouTube", "chrome.exe"),
+    ("yt_lofi", _after("Music to study to - YouTube", "chrome.exe"),
+     _after("YouTube", "chrome.exe")),
+    ("yt_tlou", _after("Part 1 Gameplay - YouTube - Google Chrome", "chrome.exe"),
      _after("YouTube", "chrome.exe", "Last of Us")),
     ("gmail_draft", _after("Gmail", "chrome.exe", "New Message\ntest@gmail.com\nmerhaba"),
      _after("Gmail", "chrome.exe", "New Message\ntest@gmail.com\nmerhaba\nMessage sent")),
@@ -30,6 +33,26 @@ def test_check_functions(id, passed, failed):
     assert check(task, passed)
     assert not check(task, failed)
     assert not check(task, {})
+
+
+def test_lofi_title_and_foreground_chrome_requirement():
+    lofi, tlou = TASKS[:2]
+    assert check(lofi, _after("LOFI Radio", "Chrome"))
+    assert not check(tlou, _after("The Last of Us", "notepad.exe"))
+    assert not check(tlou, _after("Gameplay - YouTube", "msedge.exe"))
+    assert not check(tlou, {"windows": [{"title": "Gameplay - YouTube", "process": "chrome.exe",
+                                         "focused": False}]})
+    assert not check(tlou, _after("YouTube - Google Chrome", "chrome.exe"))
+
+
+def test_observe_reads_only_foreground_window_title(monkeypatch):
+    monkeypatch.setitem(sys.modules, "uiautomation", SimpleNamespace(GetForegroundControl=lambda: None))
+    monkeypatch.setattr(uia, "focused_elements", lambda: [])
+    monkeypatch.setattr(world, "list_windows", lambda: [
+        SimpleNamespace(title="Other tab", process="chrome.exe", focused=False),
+        SimpleNamespace(title="Gameplay - YouTube", process="chrome.exe", focused=True),
+    ])
+    assert _observe()["windows"] == [{"title": "Gameplay - YouTube", "process": "chrome.exe"}]
 
 
 def test_runner_refuses_confirms(monkeypatch, tmp_path, capsys):

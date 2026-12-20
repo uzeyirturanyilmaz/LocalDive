@@ -1,7 +1,9 @@
 import json
 import threading
 import time
+from types import SimpleNamespace
 
+import pytest
 from PIL import Image
 
 from localdive.agent import executor
@@ -81,6 +83,32 @@ def test_loop_repeat_and_subgoals():
     t = sink.types()
     assert t.index("plan") < t.index("step") < t.index("done") and t[-1] == "done"
     assert res.plan == ["a", "b"]
+
+
+@pytest.mark.parametrize("element", [0, 1])
+def test_loop_blocks_toggle_on_changing_screen(element):
+    world = FakeWorld(elements=[Element(1, "Spotify", "Button", (100, 200, 300, 260))])
+    click = act("click", element=element, x=500, y=500, target="Spotify")
+    same_click = act("click", element=element, x=800 if element else 499, y=500, target="Spotify")
+    script = [click, act("wait"), same_click, act("wait"), click, act("done"), click, act("done")]
+    executed = []
+
+    def execute(action, xy):
+        if action.kind == "click":
+            executed.append(xy)
+            world.img = Image.new("RGB", world.img.size, "white" if len(executed) % 2 else "black")
+
+    agent, _, _ = make(script, world=world, execute=execute)
+    result = agent.run("Spotify aç")
+    assert result.ok and len(executed) == 3
+    assert result.steps[0].screen_changed and result.steps[2].screen_changed
+    blocked = result.steps[4]
+    hint = "Aynı işlem tekrar ediyor; pencere zaten açık olabilir, başka bir yol dene"
+    assert (blocked.status, blocked.reason) == ("blocked", hint)
+    prompt = agent.llm.messages[5][0]["content"]
+    assert hint in prompt
+    assert "new tab with ctrl+t" in prompt and "user's other tabs unless asked" in prompt
+    assert result.steps[6].status == "executed"
 
 
 def test_loop_stop_midrun():
@@ -178,6 +206,7 @@ def test_loop_max_steps():
 # ------------------------------------------------------------------ executor with a fake SendInput layer
 def test_executor_click_and_type(monkeypatch):
     log = []
+    monkeypatch.setattr(executor, "injecting_until", 0.0)
     monkeypatch.setattr(executor, "mouse", lambda x, y, f, d=0: log.append(("m", x, y, f)))
     monkeypatch.setattr(executor, "key", lambda vk=0, scan=0, flags=0: log.append(("k", vk, scan, flags)))
     monkeypatch.setattr(executor, "sleep", lambda s: None)
@@ -196,3 +225,25 @@ def test_executor_click_and_type(monkeypatch):
     executor.do(Action("hotkey", keys=["ctrl", "l"]), None)
     assert [e[1] for e in log] == [0x11, ord("L"), ord("L"), 0x11]
     assert [e[3] for e in log] == [0, 0, 2, 2]
+
+
+@pytest.mark.parametrize("target,text", [("Address bar", "gmail.com"), ("", "gmail.com"), ("Search", "lofi")])
+def test_executor_replaces_search_or_url_and_submits(monkeypatch, target, text):
+    log = []
+    monkeypatch.setattr(executor, "injecting_until", 0.0)
+    monkeypatch.setattr(executor, "time", SimpleNamespace(monotonic=lambda: 10.0))
+    monkeypatch.setattr(executor, "sleep", lambda s: None)
+    monkeypatch.setattr(executor, "_click", lambda *args: log.append(("click", *args)))
+
+    def key(vk=0, scan=0, flags=0):
+        assert executor.injecting_until > 10.0
+        log.append((vk, scan, flags))
+
+    monkeypatch.setattr(executor, "key", key)
+    executor.do(Action("type", text=text, target=target), (100, 200))
+    assert log[:5] == [("click", 100, 200, "click"), (0x11, 0, 0), (ord("A"), 0, 0),
+                       (ord("A"), 0, executor.KEY_UP), (0x11, 0, executor.KEY_UP)]
+    assert log[5:-2] == [(0, ord(c), flags) for c in text
+                         for flags in (executor.KEY_UNICODE, executor.KEY_UNICODE | executor.KEY_UP)]
+    assert log[-2:] == [(0x0D, 0, 0), (0x0D, 0, executor.KEY_UP)]
+    assert executor.injecting_until == 10.3

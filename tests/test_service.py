@@ -8,6 +8,8 @@ from unittest.mock import Mock
 import pytest
 from websockets.sync.client import connect
 
+from localdive import service
+from localdive.agent import executor
 from localdive.agent.types import Action, RunResult, StepRecord
 from localdive.learning.store import Lesson, Recipe, Store
 from localdive.config import Settings
@@ -380,6 +382,75 @@ def test_double_esc_logic():
     assert not d.feed(True, 1.5)  # too slow
     d = DoubleEsc()
     assert not d.feed(True, 0.0) and not d.feed(True, 0.5)  # held key is one press
+
+
+@pytest.mark.parametrize("after_stop", [False, True])
+def test_worker_recovers_from_base_exception(svc_plain, monkeypatch, caplog, after_stop):
+    svc, agent = svc_plain
+    original = agent.run
+
+    def run(command, said_text):
+        if command == "ilk":
+            agent.started.set()
+            if after_stop:
+                assert agent.stopped.wait(2)
+            raise SystemExit("iş parçacığı hatası")
+        original(command, said_text)
+
+    monkeypatch.setattr(agent, "run", run)
+    client = Client(svc)
+    with client.ws:
+        client.send(type="command", text="ilk")
+        assert agent.started.wait(2)
+        if after_stop:
+            client.send(type="stop")
+        assert client.pump(lambda m: m.get("state") == "bosta" and "uyguluyor" in client.states())
+        assert not svc._busy and not svc._paused
+        assert "SystemExit: iş parçacığı hatası" in caplog.text
+        client.send(type="command", text="ikinci")
+        assert client.pump(lambda m: m["type"] == "step")
+        assert agent.runs == ["ikinci"]
+
+
+def test_worker_watchdog_recovers_and_drains_queue(svc_plain, monkeypatch, caplog):
+    svc, agent = svc_plain
+    original = svc._worker
+    with svc._lock:
+        monkeypatch.setattr(svc, "_worker", lambda cmd: None)
+        svc.submit("ilk")
+        svc.submit("ikinci")
+        assert svc._worker_thread is not None
+        svc._worker_thread.join(1)
+        monkeypatch.setattr(svc, "_worker", original)
+    assert agent.started.wait(2)
+    assert wait(lambda: svc.state == "bosta" and not svc._busy)
+    assert agent.runs == ["ikinci"]
+    assert "Görev iş parçacığı çalışmıyor" in caplog.text
+
+
+def test_esc_watcher_ignores_injection_and_cooldown(monkeypatch):
+    svc = Service(Settings(), FakeLLM(), FakeSpeech, FakeAgent)
+    monkeypatch.setattr(executor, "injecting_until", 0.0)
+    samples = iter([(1.0, True, float("inf")), (1.05, False, 1.35), (1.1, True, 1.35),
+                    (1.2, False, 1.35), (1.4, True, 1.35), (1.5, False, 1.35), (1.6, True, 1.35)])
+    stops = []
+    now = 0.0
+
+    def probe():
+        nonlocal now
+        sample = next(samples, None)
+        if sample is None:
+            svc._running = False
+            return False
+        now, pressed, executor.injecting_until = sample
+        return pressed
+
+    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=lambda: now, sleep=lambda _: None))
+    svc.esc_probe = probe
+    svc.stop = lambda: stops.append(now)
+    svc._running = True
+    svc._esc_loop()
+    assert stops == [1.6]
 
 
 def test_stop_phrases():

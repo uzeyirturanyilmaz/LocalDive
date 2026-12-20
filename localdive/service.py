@@ -6,12 +6,14 @@ import collections
 import logging
 import re
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 from . import protocol as P
+from .agent import executor
 from .config import ROOT, Settings, load_settings, save_settings
 from .learning import reflect, select
 from .learning.store import Store
@@ -78,6 +80,9 @@ class DoubleEsc:
         self.window, self.down, self.last = window, False, None
 
     def feed(self, pressed: bool, now: float) -> bool:
+        if now < executor.injecting_until:
+            self.down = pressed
+            return False
         fired = False
         if pressed and not self.down:
             if self.last is not None and now - self.last <= self.window:
@@ -130,6 +135,7 @@ class Service:
         self._ready = threading.Event()
         self._stop_evt: asyncio.Event | None = None
         self._threads: list[threading.Thread] = []
+        self._worker_thread: threading.Thread | None = None
 
     # ------------------------------------------------------------------ outgoing
     def _send(self, msg: dict) -> None:
@@ -236,7 +242,7 @@ class Service:
             return
         if active:
             if wake and cmd.strip():
-                self._queue_command(cmd.strip())
+                self.submit(cmd.strip())
             return
         if wake and not cmd.strip():
             self._listen_until = now + LISTEN_WINDOW_S
@@ -251,48 +257,70 @@ class Service:
             self.submit(cmd)
 
     # ------------------------------------------------------------------ runs
-    def _queue_command(self, cmd: str) -> None:
-        with self._lock:
-            self._queue.append(cmd)
-        self._send({"type": P.QUEUED, "text": cmd})
-
     def submit(self, cmd: str) -> None:
         with self._lock:
-            busy = self._busy
-            if busy:
+            if self._busy:
                 self._queue.append(cmd)
+                self._send({"type": P.QUEUED, "text": cmd})
             else:
-                self._busy = True
-        if busy:
-            self._send({"type": P.QUEUED, "text": cmd})
-            return
-        self._set_state(P.UYGULUYOR)
-        t = threading.Thread(target=self._worker, args=(cmd,), daemon=True, name="agent-run")
-        t.start()
+                self._start_worker(cmd)
+
+    def _start_worker(self, cmd: str) -> None:
+        # Caller holds _lock so the watchdog cannot see a worker before it starts.
+        self._busy = True
+        try:
+            self._worker_thread = threading.Thread(target=self._worker, args=(cmd,), daemon=True, name="agent-run")
+            self._set_state(P.UYGULUYOR)
+            self._worker_thread.start()
+        except BaseException:
+            self._reset_run()
+            raise
+
+    def _reset_run(self) -> None:
+        # Caller holds _lock so the idle notification precedes any new run.
+        self._busy = self._paused = False
+        self._worker_thread = None
+        self._pending_confirms.clear()
+        self._state = P.BOSTA
+        self._send({"type": P.STATE, "state": P.BOSTA})
 
     def _worker(self, cmd: str) -> None:
-        while cmd is not None:
-            self._last_step_t = None
-            try:
-                if self.store is None:
-                    self.agent.run(cmd, cmd)
-                else:
-                    self._run_with_learning(cmd)
-            except Exception as e:
-                log.exception("run failed")
-                self._send({"type": P.ERROR, "message": getattr(e, "message", None) or str(e)})
-            with self._lock:
-                self._pending_confirms.clear()
-                cmd = self._queue.popleft() if self._queue else None
-                if cmd is None:
-                    self._busy = False
+        try:
+            while True:
+                self._last_step_t = None
+                try:
+                    if self.store is None:
+                        self.agent.run(cmd, cmd)
+                    else:
+                        self._run_with_learning(cmd)
+                except BaseException as e:
+                    log.exception("Görev çalıştırılamadı")
+                    self._send({"type": P.ERROR, "message": getattr(e, "message", None) or str(e)
+                                or "Görev çalıştırılamadı"})
+                with self._lock:
+                    if not self._queue:
+                        self._reset_run()
+                        return
+                    self._pending_confirms.clear()
                     self._paused = False
-                    self._state = P.BOSTA
-            if cmd is None:
-                self._send({"type": P.STATE, "state": P.BOSTA})
-            else:
-                self._state = P.UYGULUYOR
-                self._send({"type": P.STATE, "state": P.UYGULUYOR})
+                    cmd = self._queue.popleft()
+                    self._set_state(P.UYGULUYOR)
+        except BaseException:
+            log.exception("Görev iş parçacığı beklenmedik biçimde sonlandı")
+        finally:
+            with self._lock:
+                if self._worker_thread is threading.current_thread():
+                    self._reset_run()
+                    if self._queue:
+                        self._start_worker(self._queue.popleft())
+
+    def _watch_worker(self) -> None:
+        with self._lock:
+            if self._busy and (self._worker_thread is None or not self._worker_thread.is_alive()):
+                log.error("Görev iş parçacığı çalışmıyor, servis sıfırlanıyor")
+                self._reset_run()
+                if self._queue:
+                    self._start_worker(self._queue.popleft())
 
     def _store_call(self, fn, *args):
         if self._store_executor is not None:
@@ -465,6 +493,7 @@ class Service:
 
     def _status_loop(self) -> None:
         while self._running:
+            self._watch_worker()
             if self._state == P.DINLIYOR and time.monotonic() > self._listen_until and not self._busy:
                 self._set_state(P.BOSTA)
             self._send(self.status_msg())
@@ -513,15 +542,28 @@ class Service:
             t.join(timeout=3)
 
 
+def _log_uncaught(exc_type, exc_value, traceback) -> None:
+    log.critical("Yakalanmamış servis hatası", exc_info=(exc_type, exc_value, traceback))
+
+
+def _log_thread_exception(args: threading.ExceptHookArgs) -> None:
+    log.critical("İş parçacığında yakalanmamış hata (%s)", args.thread.name if args.thread else "?",
+                 exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+
+
 def main() -> None:
+    (ROOT / "logs").mkdir(exist_ok=True)
+    logging.basicConfig(filename=str(ROOT / "logs" / "service.log"), level=logging.INFO, encoding="utf-8",
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    sys.stderr = (ROOT / "logs" / "service.stderr.log").open("a", encoding="utf-8", buffering=1)
+    sys.excepthook = _log_uncaught
+    threading.excepthook = _log_thread_exception
+
     from .agent.loop import Agent
     from .agent.world import World
     from .llm import LLM
     from .speech import Speech
 
-    (ROOT / "logs").mkdir(exist_ok=True)
-    logging.basicConfig(filename=str(ROOT / "logs" / "service.log"), level=logging.INFO, encoding="utf-8",
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     settings = load_settings()
     llm = LLM(settings)
     log.info("starting llm (%s)", settings.model)

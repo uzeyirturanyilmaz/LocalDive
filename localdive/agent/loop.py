@@ -16,6 +16,13 @@ from .types import Action, RunResult, StepRecord
 SENT = (1280, 720)
 WALL_CLOCK_S = 300
 STOPPED = "Kullanıcı durdurdu"
+REPEATED = "Aynı işlem tekrar ediyor; pencere zaten açık olabilir, başka bir yol dene"
+
+
+def _signature(action: Action) -> tuple:
+    target = action.element if action.element is not None else (
+        round((action.x or 0) / 15), round((action.y or 0) / 15))
+    return action.kind, target, action.text, tuple(action.keys)
 
 
 class EventSink(Protocol):
@@ -105,6 +112,8 @@ class Agent:
             '{"thought":"...","action":"hotkey","x":0,"y":0,"element":0,"text":"","keys":["ctrl","l"],"target":"<what it affects>"}. '
             "Look at the screenshot carefully: x,y must point at the actual element you see. Typing goes into the "
             "currently focused field, so click a field before typing into it. "
+            "For a website, open it in a new tab with ctrl+t or the address bar; do not switch to or close the "
+            "user's other tabs unless asked. "
             "action is one of click, double_click, right_click, type, hotkey, scroll, wait, done, fail. "
             "x and y are 0-1000 relative to the screenshot. If the element you need is in the numbered list below, "
             'you may answer its number as "element" (and x=0,y=0) instead of coordinates; otherwise use "element":0. '
@@ -247,6 +256,11 @@ class Agent:
                     elif (action.x is not None and action.y is not None and 0 <= action.x <= 1000
                           and 0 <= action.y <= 1000 and (action.kind in actions.POINTER or (action.x and action.y))):
                         screen_xy = actions.map_point(action.x, action.y, profile, SENT, size)
+                if status != "blocked" and action.kind != "wait":
+                    sig = _signature(action)
+                    if sum(step.subgoal == sg and step.action is not None and _signature(step.action) == sig
+                           for step in records[-5:]) >= 2:
+                        status, why = "blocked", REPEATED
                 if status != "blocked":
                     verdict = policy.check(action, policy.PolicyContext(said, last_typed, self.is_dialog()))
                     if verdict.kind == "block":
@@ -263,12 +277,9 @@ class Agent:
                         else:
                             status, why = "declined", "user declined: " + (verdict.reason or action.target)
                     if status in ("executed", "confirmed"):
-                        sig = (action.kind, round((action.x or 0) / 15), round((action.y or 0) / 15), action.text,
-                               tuple(action.keys), action.element)
+                        sig = _signature(action)
                         same = same + 1 if sig == last_sig else 0
                         last_sig = sig
-                        if same >= 2 and action.kind != "wait":
-                            status, why = "blocked", "same action repeated 3 times without effect"
 
             if status in ("blocked", "declined"):
                 records.append(StepRecord(index, raw, action, status, why, lat, None, sg))

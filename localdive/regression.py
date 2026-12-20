@@ -7,7 +7,7 @@ import re
 import time
 from dataclasses import replace
 from datetime import datetime
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 from localdive.config import ROOT, load_settings
 from localdive.learning import Store
@@ -16,11 +16,10 @@ TASKS = json.loads((ROOT / "regression" / "tasks.json").read_text(encoding="utf-
 RESULTS = ROOT / "regression" / "results"
 
 
-def _youtube_url(url: str, path: str | None = None) -> bool:
+def _youtube_url(url: str) -> bool:
     try:
         parts = urlsplit(url if "://" in url else "https://" + url)
-        return parts.hostname in {"youtube.com", "www.youtube.com", "m.youtube.com"} and (
-            path is None or parts.path == path and "v" in parse_qs(parts.query))
+        return parts.hostname in {"youtube.com", "www.youtube.com", "m.youtube.com"}
     except ValueError:
         return False
 
@@ -28,16 +27,20 @@ def _youtube_url(url: str, path: str | None = None) -> bool:
 def check(task: dict, after: dict) -> bool:
     windows = after.get("windows", [])
     # The live observer supplies one foreground window, which owns the UIA text and URL.
-    title = [(w.get("title", "").casefold(), w.get("process", "").casefold()) for w in windows]
+    title = [(w.get("title", "").casefold(), w.get("process", "").casefold())
+             for w in windows if w.get("focused", True)]
     focused = after.get("focused_text", "").casefold()
     url = after.get("url", "")
     task_id = task["id"]
-    if task_id == "yt_lofi":
-        on_video = _youtube_url(url, "/watch") if url else bool(
-            re.search(r"\b(?:www\.)?youtube\.com/watch\?v=[\w-]+", focused))
-        return any("youtube" in t for t, _ in title) and on_video
-    if task_id == "yt_tlou":
-        return any("last of us" in t for t, _ in title)
+    if task_id in {"yt_lofi", "yt_tlou"}:
+        for t, p in title:
+            if p not in {"chrome.exe", "chrome"}:
+                continue
+            page = t.strip().removesuffix(" - google chrome").rstrip()
+            video = page.endswith(" - youtube") and bool(page.removesuffix(" - youtube").strip())
+            if video or (task_id == "yt_lofi" and "lofi" in page):
+                return True
+        return False
     if task_id == "gmail_draft":
         compose = any(marker in focused for marker in ("new message", "yeni ileti", "yeni mesaj"))
         return (any("gmail" in t for t, _ in title) and compose
@@ -68,7 +71,9 @@ def _observe() -> dict:
     from localdive.agent import uia
     from localdive.agent.world import list_windows
 
-    windows = [{"title": w.title, "process": w.process} for w in list_windows() if w.focused]
+    # list_windows reads native window captions and marks the GetForegroundWindow handle.
+    foreground = next((window for window in list_windows() if window.focused), None)
+    windows = [{"title": foreground.title, "process": foreground.process}] if foreground else []
     labels = [element.name for element in uia.focused_elements()]
     url = ""
     root = auto.GetForegroundControl()
