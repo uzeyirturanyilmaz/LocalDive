@@ -31,7 +31,8 @@ KNOWLEDGE = ("Useful facts: Chrome/Edge private (incognito, 'gizli') window = ct
              "result with its own green play button, not the play/pause button in the bottom player bar. "
              "To search Spotify use web_search with site 'spotify' instead of clicking its search box. "
              "Incognito (gizli) windows are not signed in: open Gmail and other accounts with the open_url tool, "
-             "which uses the normal signed-in window.")
+             "which uses the normal signed-in window. "
+             "In search results, items marked Sponsorlu, Reklam, Ad or Sponsored are ads, not the top result.")
 DECLINED = "Onay verilmedi; durdum."
 STUCK_LIMIT = 4
 STUCK = "Ajan takıldı: üst üste 4 adım uygulanamadı"
@@ -82,6 +83,19 @@ def _parse_step(raw, profile):
             return Action("tool", text=data["text"]), data["observation"], data["expectation"], (
                 met if isinstance(met, bool) else None)
     return None, *feedback
+
+
+def _resolve_target(el, action, profile, size) -> tuple[int, int]:
+    """The model often names a wrong element id next to correct coordinates (Gmail: element 22 = a
+    Chrome tab, with x,y on the Compose button; seven clicks went to the tab). When the coordinates
+    point outside the named element, trust the coordinates."""
+    if action.x and action.y and 0 <= action.x <= 1000 and 0 <= action.y <= 1000:
+        px, py = actions.map_point(action.x, action.y, profile, SENT, size)
+        left, top, right, bottom = el.rect
+        margin = 12
+        if not (left - margin <= px <= right + margin and top - margin <= py <= bottom + margin):
+            return min(px, size[0] - 1), min(py, size[1] - 1)
+    return el.center
 
 
 class _Stopped(Exception):
@@ -588,9 +602,9 @@ class Agent:
                                 f"unknown element {action.element}; there is no such element on this screen"
                                 + (f" (valid ids: {ids[0]}..{ids[-1]})" if ids else " (no element list now: use x,y)"))
                         else:
-                            x, y = el.center
+                            x, y = _resolve_target(el, action, profile, size)
                             if 0 <= x < size[0] and 0 <= y < size[1]:
-                                screen_xy = el.center
+                                screen_xy = (x, y)
                             else:
                                 status, why = "blocked", "Öğe yakalanan ekranın dışında."
                     elif (action.x is not None and action.y is not None and 0 <= action.x <= 1000

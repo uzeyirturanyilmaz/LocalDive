@@ -544,3 +544,21 @@ def test_stop_returns_during_a_slow_model_call():
     release.set()
     assert not result.ok and result.reason == STOPPED and not calls
     assert took < 1.0
+
+
+def test_coordinates_win_over_a_wrong_element_id():
+    # Gmail: element 22 was a Chrome tab at the top, x,y pointed at Compose on the left.
+    world = FakeWorld(elements=[Element(22, "Gelen Kutusu", "TabItem", (30, 0, 330, 40))])
+    agent, _, calls = make([act("click", element=22, x=15, y=210, target="Oluştur"), act("done")],
+                           world=world, subgoals=())
+    agent.run("Gmail'de yeni ileti oluştur")
+    (action, xy), = calls
+    assert xy != (180, 20) and xy[1] > 150  # not the tab's centre
+
+
+def test_element_centre_used_when_coordinates_agree():
+    world = FakeWorld(elements=[Element(1, "Ara", "Edit", (100, 200, 300, 260))])
+    agent, _, calls = make([act("click", element=1, x=104, y=213, target="Ara"), act("done")],
+                           world=world, subgoals=())
+    agent.run("ara")
+    assert calls[0][1] == (200, 230)
