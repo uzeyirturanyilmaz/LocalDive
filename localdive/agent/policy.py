@@ -10,6 +10,8 @@ from .types import Action
 RISKY = re.compile(r"\b(gönder\w*|send|sil|delete|discard|çöp|trash|satın|buy|öde|pay|paylaş\w*|post|onayla|confirm)\b",
                    re.I)
 OK_BUTTON = re.compile(r"^\s*(ok|tamam)\s*$", re.I)
+OK_WORD = re.compile(r"(?<!\w)(ok|tamam|evet|yes)(?!\w)", re.I)
+DIALOGISH = re.compile(r"(error|hata|dialog|uyar[ıi]|warning|message ?box|ileti kutusu)", re.I)
 FORBIDDEN_HOTKEYS = {"ctrl+enter", "alt+s", "ctrl+shift+enter", "delete", "alt+f4"}
 
 
@@ -55,7 +57,8 @@ def check(action: Action, ctx: PolicyContext) -> Verdict:
     if kind in POINTER or kind == "type":
         if RISKY.search(target):
             return Verdict("confirm", target)
-        if kind in POINTER and ctx.foreground_is_dialog and OK_BUTTON.match(target):
+        # Live run: the model wrote "Tamam button on the error message", which the exact-match regex missed.
+        if kind in POINTER and OK_WORD.search(target) and (ctx.foreground_is_dialog or DIALOGISH.search(target)):
             return Verdict("confirm", target)
     if kind == "type" and not text_was_said(action.text, ctx.said_text):
         return Verdict("confirm_text", action.text)

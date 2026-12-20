@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import io
 import itertools
+import os
 import threading
 import time
 from typing import Callable, Protocol
@@ -195,6 +196,10 @@ class Agent:
             snap = self.world.snapshot()
             if snap.frame is None:
                 snap.frame = screen.capture()
+            if os.environ.get("LOCALDIVE_DUMP_FRAMES"):  # debug: save exactly what the model sees
+                d = os.path.join(os.environ["LOCALDIVE_DUMP_FRAMES"], time.strftime("%H%M%S"))
+                os.makedirs(os.path.dirname(d), exist_ok=True)
+                snap.frame.save(f"{d}_step{index:02d}_age{int((time.time() - snap.frame_ts) * 1000)}ms.jpg", quality=80)
             size = snap.frame.size
             img = snap.frame.resize(SENT, Image.Resampling.LANCZOS) if snap.frame.size != SENT else snap.frame
             if pending is not None:
@@ -301,5 +306,31 @@ class Agent:
             pending = f"step {index}: {self._describe(action)} on '{action.target}'"
             enter = action.kind == "hotkey" and "enter" in action.keys or (
                 action.kind == "type" and executor.should_press_enter(action))
-            self.sleep(2.0 if enter else 0.9)
+            self._settle(enter, screen_xy)
         return False, "Adım sınırı aşıldı"
+
+    def _settle(self, enter: bool, screen_xy) -> None:
+        """Wait until the screen stops changing after an action (window opening, page loading).
+
+        Fixed sleeps made the model look at half-opened windows and click again (e.g. a taskbar icon
+        toggling Spotify open/closed). Wait at least 0.35 s, then until frames stay unchanged for
+        0.3 s; give up after 4 s (6 s after Enter or a taskbar click, where apps/pages load).
+        """
+        if self.sleep is not time.sleep or self.world is None:  # tests inject a fake sleep
+            self.sleep(2.0 if enter else 0.9)
+            return
+        taskbar = bool(screen_xy) and screen_xy[1] > screen.size()[1] - 60
+        limit = 6.0 if (enter or taskbar) else 4.0
+        t0 = time.monotonic()
+        time.sleep(0.35)
+        last, stable_since = None, time.monotonic()
+        while time.monotonic() - t0 < limit and not self._stop.is_set():
+            frame = self.world.snapshot().frame
+            if frame is not None:
+                th = frame.convert("L").resize((96, 54))
+                if last is not None and sum(abs(a - b) for a, b in zip(th.getdata(), last.getdata())) / (96 * 54) > 0.6:
+                    stable_since = time.monotonic()
+                last = th
+            if time.monotonic() - stable_since >= (0.6 if taskbar else 0.3):
+                break
+            time.sleep(0.05)
