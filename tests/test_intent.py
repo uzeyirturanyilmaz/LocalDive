@@ -157,7 +157,7 @@ def test_single_stray_word_gets_clarify_not_a_long_answer():
     ("ChatGPT'ye merhaba, benim adım LocalDive mesajını gönder.", "chat", False, "task"),
     ("Bana kısa bir şiir yaz.", "task", True, "question"),
     ("Not Defteri'ne kısa bir şiir yaz.", "task", True, "task"),
-    ("Merhaba, nasılsın?", "chat", False, "chat"),
+    ("Merhaba, nasılsın?", "chat", False, "question"),  # ends with ? -> answered on screen
 ])
 def test_named_target_decides_task_or_reply(text, llm_intent, creative, expected):
     llm = SimpleNamespace(chat=lambda *a, **k: (json.dumps(dict(
