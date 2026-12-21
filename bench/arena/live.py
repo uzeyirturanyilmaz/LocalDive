@@ -26,6 +26,8 @@ def main():
     passed = total = 0
     try:
         with connect("ws://127.0.0.1:8765", max_size=None) as ws:
+            ws.send(json.dumps({"type": "stop"}))  # an earlier, interrupted race may still have work queued
+            time.sleep(4)
             for ident, text, setup, check in tasks.TASKS:
                 if a.tasks and ident not in a.tasks:
                     continue
@@ -55,6 +57,7 @@ def main():
                         break
                 else:
                     ws.send(json.dumps({"type": "stop"}))
+                    time.sleep(3)
                 seconds = time.monotonic() - start
                 time.sleep(1)
                 ok = bool(check())
