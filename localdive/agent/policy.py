@@ -82,6 +82,10 @@ def text_was_said(text: str, said: str) -> bool:
     return bool(m) and any(w.startswith(m.group(1)) for w in said_words)
 
 
+_NOT_CAPTION = {"MenuItem", "ListItem", "Hyperlink", "Edit", "CheckBox", "RadioButton", "TreeItem", "DataItem",
+                "TabItem", "ComboBox"}
+
+
 def _close_window(ctx: PolicyContext) -> str | None:
     hit = ctx.hit
     window = (hit.window if hit else None) or ctx.point_window
@@ -92,6 +96,10 @@ def _close_window(ctx: PolicyContext) -> str | None:
                 ctx.foreground.title if ctx.foreground else "Başlıksız pencere")
         if any(OTHER_CAPTION.fullmatch(s) for s in tokens):
             return None
+    # Menus and flyouts have no title bar: "Yeni > Klasör" was taken for a close button by position alone.
+    if (window and window.title.casefold() in ("popuphost", "")) or (
+            hit and hit.name and hit.control_type.removesuffix("Control") in _NOT_CAPTION):
+        return None
     if ctx.point is not None and window and not window.minimized:
         x, y = ctx.point
         l, t, r, b = window.rect

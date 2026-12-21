@@ -74,7 +74,51 @@ def folder():
 
 
 def desktop():
-    pass
+    """Bare desktop: the user's windows are minimised (nothing is closed) and restored after the race."""
+    subprocess.run(["powershell", "-NoProfile", "-c", "(New-Object -ComObject Shell.Application).MinimizeAll()"],
+                   creationflags=0x08000000)
+    overlays(False)
+    time.sleep(1)
+
+
+def overlays(show: bool):
+    """NVIDIA's invisible full-screen overlay swallows clicks at random spots; hide it while racing."""
+    import ctypes
+    from ctypes import wintypes as W
+
+    from localdive.agent.world import _process
+    u = ctypes.windll.user32
+
+    @ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
+    def visit(h, _):
+        if (show and h in HIDDEN) or (not show and u.IsWindowVisible(W.HWND(h))
+                                      and "nvidia overlay" in _process(h).casefold()):
+            u.ShowWindow(W.HWND(h), 8 if show else 0)
+            HIDDEN.add(h)
+        return True
+    u.EnumWindows(visit, 0)
+
+
+HIDDEN: set[int] = set()
+
+
+def clear_view() -> bool:
+    """The user's own window came forward (someone is using the PC): minimise it so the model sees its task."""
+    import ctypes
+
+    from .hands import ALLOWED
+    front = next((w for w in list_windows() if w.focused), None)
+    if front is None or front.hwnd not in BEFORE or (front.process or "").casefold() in ALLOWED:
+        return False
+    ctypes.windll.user32.ShowWindow(ctypes.c_void_p(front.hwnd), 6)
+    time.sleep(0.5)
+    return True
+
+
+def restore():
+    overlays(True)
+    subprocess.run(["powershell", "-NoProfile", "-c", "(New-Object -ComObject Shell.Application).UndoMinimizeAll()"],
+                   creationflags=0x08000000)
 
 
 def _texts(process):

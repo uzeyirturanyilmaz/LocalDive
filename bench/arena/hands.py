@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes
+import re
 import time
 
 from localdive.agent import executor as ex, policy, uia
@@ -12,6 +13,7 @@ from localdive.agent.world import list_windows
 # The user's own windows and anything that could run code stay out of reach.
 ALLOWED = {"chrome.exe", "explorer.exe", "applicationframehost.exe", "calculatorapp.exe", "systemsettings.exe",
            "searchhost.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe", "shellhost.exe"}
+SHELLS = re.compile(r"\b(?:terminal|powershell|cmd|komut istemi|wsl|bash|regedit)\b", re.I)
 ALIASES = {"return": "enter", "control": "ctrl", "super": "win", "meta": "win", "cmd": "win", "windows": "win",
            "page_down": "pagedown", "page_up": "pageup", "arrowdown": "down", "arrowup": "up", "arrowleft": "left",
            "arrowright": "right", "del": "delete", "escape": "esc"}
@@ -45,6 +47,8 @@ def glide(x, y):
 
 
 def _keys(keys):
+    if len(keys) == 1 and len(keys[0]) == 1 and not keys[0].isalnum():
+        return _type(keys[0])
     codes = []
     for k in keys:
         k = ALIASES.get(k.lower().replace("_l", "").replace("_r", ""), k.lower())
@@ -105,7 +109,10 @@ def act(a: dict, said: str) -> str:
     elif kind == "scroll":
         ex.mouse(0, 0, ex.WHEEL, 120 * max(-15, min(15, a["amount"])))
     elif kind == "type":
-        _guard_window(_front())
+        front = _front()
+        _guard_window(front)
+        if front and "searchhost" in front.process.casefold() and SHELLS.search(a["text"]):
+            raise Blocked("terminal açmak yasak")
         _type(a["text"])
     elif kind == "keys":
         _guard_window(_front() if "win" not in a["keys"] else None)

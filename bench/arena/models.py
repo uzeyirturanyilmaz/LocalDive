@@ -16,33 +16,18 @@ from .mage_prompt import MAGE_GUI_SYSTEM_PROMPT
 from .venus_prompt import SYSTEM_PROMPT as VENUS_PROMPT
 
 WINDOWS = "The computer runs Windows 11 with a Turkish interface."
-MAI_PROMPT = """You are a GUI agent. You are given a task and your action history, with screenshots. You need to perform the next action to complete the task. """ + WINDOWS + """
-
-## Output Format
-For each function call, return the thinking process in <thinking> </thinking> tags, and a json object with function name and arguments within <tool_call></tool_call> XML tags. You may output several <tool_call> blocks when the actions can run in order without a new screenshot:
-```
-<thinking>
-...
-</thinking>
-<tool_call>
-{"name": "computer_use", "arguments": <args-json-object>}
-</tool_call>
-```
-
-## Action Space (coordinates are in [0, 999])
-{"action": "click", "coordinate": [x, y]}
-{"action": "double_click", "coordinate": [x, y]}
-{"action": "right_click", "coordinate": [x, y]}
-{"action": "type", "text": ""}
-{"action": "hotkey", "keys": ["ctrl", "c"]}
-{"action": "scroll", "coordinate": [x, y], "direction": "up or down"}
-{"action": "drag", "start_coordinate": [x1, y1], "end_coordinate": [x2, y2]}
-{"action": "wait", "time": 1}
-{"action": "terminate", "status": "success or failed", "text": "final answer"}
-
-## Note
-- Write a small plan and finally summarize your next action (with its target element) in one sentence in <thinking></thinking> part.
-- You must follow the Action Space strictly."""
+MAI_PROMPT = "You are a GUI agent. Complete the task on the computer, one step at a time, looking at each new screenshot. " + WINDOWS
+_POINT = {"type": "array", "items": {"type": "number"}}
+MAI_TOOLS = [{"type": "function", "function": {
+    "name": "computer_use", "description": "Use a mouse and keyboard to interact with a computer. The screen's resolution is 1000x1000.",
+    "parameters": {"type": "object", "required": ["action"], "properties": {
+        "action": {"type": "string", "enum": ["click", "double_click", "right_click", "type", "hotkey", "drag", "scroll", "wait", "terminate"]},
+        "coordinate": {**_POINT, "description": "[x, y] in [0, 999] for click, double_click, right_click and scroll."},
+        "start_coordinate": {**_POINT, "description": "Drag start."}, "end_coordinate": {**_POINT, "description": "Drag end."},
+        "text": {"type": "string", "description": "Text to type, or the final answer for terminate. A newline presses Enter."},
+        "keys": {"type": "array", "items": {"type": "string"}, "description": "Keys for hotkey, for example [\"ctrl\", \"c\"]."},
+        "direction": {"type": "string", "enum": ["up", "down"]},
+        "status": {"type": "string", "enum": ["success", "failed"]}}}}}]
 
 
 def jpeg(img) -> str:
@@ -157,8 +142,10 @@ class ToolCallModel:
 
 
 class MaiModel(ToolCallModel):
-    """MAI-Gym-9B. Its exact prompt is unpublished: format from the same team's MAI-UI repo, action names from the
-    paper's Table 9 (GUI part only). History: the paper's windows of 10 steps with an overlap of 2."""
+    """MAI-Gym-9B. Its exact prompt is unpublished. The model's own chat-template tool format, with the GUI actions of
+    the paper's Table 9, hit 13 of 18 click samples; the MAI-UI text format hit 9. History: windows of 10 steps,
+    overlap 2, as in the paper."""
+    tools = MAI_TOOLS
 
     def __init__(self):
         super().__init__(MAI_PROMPT, {"temperature": 0.0})
@@ -238,11 +225,24 @@ MODELS = {
 }
 
 
-def ask(port, adapter, messages, max_tokens=1200, timeout=90):
+def ask(port, adapter, messages, max_tokens=2000, timeout=90):
     body = {"messages": messages, "max_tokens": max_tokens, "cache_prompt": True, "seed": 7,
-            "reasoning_format": "none", **adapter.sampling}
+            **adapter.sampling}
+    if getattr(adapter, "tools", None):
+        body["tools"], body["parallel_tool_calls"] = adapter.tools, True
+    else:
+        body["reasoning_format"] = "none"
     req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         data = json.loads(r.read())
-    return data["choices"][0]["message"]["content"] or "", data.get("timings") or {}
+    message = data["choices"][0]["message"]
+    raw = message.get("content") or ""
+    if message.get("reasoning_content"):
+        raw = f"<think>\n{message['reasoning_content'].strip()}\n</think>\n\n{raw}"
+    for call in message.get("tool_calls") or []:  # back to the text the model wrote, for the history
+        args = json.loads(call["function"]["arguments"] or "{}")
+        body = "".join(f"<parameter={k}>\n{v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}\n</parameter>\n"
+                       for k, v in args.items())
+        raw += f"<tool_call>\n<function={call['function']['name']}>\n{body}</function>\n</tool_call>"
+    return raw, data.get("timings") or {}

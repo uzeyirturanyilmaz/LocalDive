@@ -48,7 +48,7 @@ def server(name):
     gguf, mmproj, _ = MODELS[name]
     log = open(ROOT / "logs" / f"arena_{name}.log", "ab")
     proc = subprocess.Popen([str(ROOT / "tools/llama.cpp/llama-server.exe"), "-m", str(ROOT / "models" / gguf),
-                             "--mmproj", str(ROOT / "models" / mmproj), "-ngl", "99", "-fa", "on", "-c", "32768",
+                             "--mmproj", str(ROOT / "models" / mmproj), "-ngl", "99", "-fa", "on", "-c", "16384" if name in ("simdiki", "mage-4b") else "32768",
                              "--parallel", "1", "--jinja", "--host", "127.0.0.1", "--port", str(PORT)],
                             stdout=log, stderr=subprocess.STDOUT, creationflags=0x08000000)
     for _ in range(240):
@@ -66,22 +66,29 @@ def server(name):
 def run_task(name, adapter, task, max_steps, budget):
     ident, text, setup, check = task
     pages.EVENTS.clear()
-    setup()
+    tasks.desktop()
+    if setup is not tasks.desktop:
+        setup()
     history, steps, start, reason, bad = [], [], time.monotonic(), "adım sınırı", 0
+    refused, intruded = "", 0
     while len(steps) < max_steps:
         if STOP.is_set() or time.monotonic() - start > budget:
             reason = "durduruldu" if STOP.is_set() else "süre doldu"
             break
+        intruded += tasks.clear_view()
         shot = jpeg(screen.capture())
+        messages = adapter.messages(text, history, shot)
+        if refused:
+            messages[-1]["content"].append({"type": "text", "text": f"\nThe last action was refused: {refused}. Do something else."})
         t = time.monotonic()
         try:
-            raw, timing = ask(PORT, adapter, adapter.messages(text, history, shot))
+            raw, timing = ask(PORT, adapter, messages)
         except Exception as exc:
             reason = f"model hatası: {type(exc).__name__}"
             break
         think = time.monotonic() - t
         acts, summary = adapter.parse(raw)
-        done, notes = None, []
+        done, notes, refused = None, [], ""
         for a in acts[:8]:
             if STOP.is_set():
                 break
@@ -91,6 +98,7 @@ def run_task(name, adapter, task, max_steps, budget):
             try:
                 notes.append(hands.act(a, text))
             except hands.Blocked as exc:
+                refused = str(exc)
                 notes.append(f"ENGEL {exc}")
                 break
             time.sleep(0.25)
@@ -98,10 +106,16 @@ def run_task(name, adapter, task, max_steps, budget):
                       "tokens": timing.get("predicted_n"), "prompt_ms": timing.get("prompt_ms")})
         history.append({"shot": shot, "raw": raw, "summary": summary or "; ".join(a["kind"] for a in acts) or "no action"})
         bad = 0 if acts else bad + 1
+        # The same move four times in a row will not start working on the fifth.
+        moves = [json.dumps([{k: round(v, 2) if isinstance(v, float) else v for k, v in a.items()}
+                             for a in s["actions"]]) for s in steps[-4:]]
+        if not done and len(moves) == 4 and len(set(moves)) == 1:
+            reason = "aynı harekette takıldı"
+            break
         if done or bad >= 3:
             reason = ("bitti dedi" if done["kind"] == "done" else "yapamadı dedi") if done else "okunamayan yanıt"
             break
-        time.sleep(1.0)
+        time.sleep(0.6)
     seconds = time.monotonic() - start
     time.sleep(1)
     try:
@@ -111,7 +125,7 @@ def run_task(name, adapter, task, max_steps, budget):
     tasks.cleanup()
     return {"model": name, "task": ident, "ok": ok, "claimed": reason, "steps": len(steps), "s": round(seconds, 1),
             "model_s": round(sum(s["model_s"] for s in steps) / max(1, len(steps)), 2),
-            "blocked": sum("ENGEL" in str(n) for s in steps for n in s["under"]), "trace": steps}
+            "blocked": sum("ENGEL" in str(n) for s in steps for n in s["under"]), "intruded": intruded, "trace": steps}
 
 
 def grounding(name, adapter, cases):
@@ -120,9 +134,10 @@ def grounding(name, adapter, cases):
     for c in cases:
         img = Image.open(ROOT / c["png"])
         t = time.monotonic()
-        raw, _ = ask(PORT, adapter, adapter.messages(c["ask"], [], jpeg(img)), max_tokens=700)
+        raw, _ = ask(PORT, adapter, adapter.messages(c["ask"], [], jpeg(img)), max_tokens=2000)
         times.append(time.monotonic() - t)
         a = next((a for a in adapter.parse(raw)[0] if "x" in a), None)
+        c.setdefault("answers", {})[name] = {"xy": a and [a["x"], a["y"]], "raw": raw[-600:]}
         l, top, r, b = c["rect"]
         c.setdefault("results", {})[name] = ok = bool(a and l <= a["x"] * img.size[0] <= r and top <= a["y"] * img.size[1] <= b)
         hits += ok
@@ -146,6 +161,13 @@ def main():
     tasks.BEFORE.update(w.hwnd for w in list_windows())
     cases = json.loads(Path(a.grounding).read_text(encoding="utf-8")) if a.grounding else []
     rows, ground = [], {}
+
+    def save():
+        out.write_text(json.dumps({"rows": rows, "grounding": ground, "cases": cases}, ensure_ascii=False, indent=1),
+                       encoding="utf-8")
+
+    from localdive.app import kill_on_close_job
+    job = kill_on_close_job(allow_breakaway=True)  # noqa: F841 - llama-server dies with the race
     for name in a.models:
         proc, adapter = server(name), MODELS[name][2]()
         try:
@@ -160,14 +182,17 @@ def main():
                             continue
                         row = run_task(name, adapter, task, a.steps, a.budget)
                         rows.append(row)
+                        save()
                         print(f"{name:<11} {task[0]:<17} {'GEÇTİ' if row['ok'] else 'kaldı':<6} {row['steps']:>2} adım "
                               f"{row['s']:>6} sn  adım/{row['model_s']} sn  engel {row['blocked']}  {row['claimed']}", flush=True)
         finally:
             proc.kill()
             proc.wait()
-            out.write_text(json.dumps({"rows": rows, "grounding": ground, "cases": cases}, ensure_ascii=False, indent=1), encoding="utf-8")
+            save()
         if STOP.is_set():
             break
+    if not cases:
+        tasks.restore()
     print(out)
 
 

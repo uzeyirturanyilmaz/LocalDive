@@ -133,3 +133,16 @@ def test_granting_a_permission_asks_first(name, kind):
     from localdive.agent.uia import Element
     hit = Element(0, name, "Button", (0, 0, 50, 20))
     assert check(Action("click", x=10, y=10, target=""), PolicyContext(said_text="taslak oluştur", hit=hit)).kind == kind
+
+
+def test_menu_items_near_the_top_right_of_a_flyout_are_not_close_buttons():
+    from localdive.agent.uia import Element
+    popup = WindowInfo(5, "PopupHost", "explorer.exe", (60, 130, 300, 420), 0, False, False, True)
+    folder = Element(0, "Klasör", "MenuItem", (70, 160, 290, 195), window=popup)
+    action = Action("click", x=52, y=171, target="Klasör")
+    assert check(action, PolicyContext(hit=folder, point=(180, 168), foreground=popup)).kind == "allow"
+    bare = Element(0, "", "Pane", (60, 130, 300, 420), window=popup)
+    assert check(action, PolicyContext(hit=bare, point=(180, 168), foreground=popup)).kind == "allow"
+    window = WindowInfo(6, "Yaris", "explorer.exe", (0, 0, 1000, 700), 0, False, False, True)
+    close = Element(0, "", "Pane", (0, 0, 1000, 700), window=window)
+    assert check(action, PolicyContext(hit=close, point=(985, 15), foreground=window)).kind == "confirm"
