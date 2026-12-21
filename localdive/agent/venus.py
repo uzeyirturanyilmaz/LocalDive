@@ -53,7 +53,7 @@ You may execute one of the following functions. Coordinates range from the top-l
 
 ### Instructions
 - Make sure you understand the task goal to avoid wrong actions.
-- Prefer one atomic action per turn. Use `Sequence` only when every child action is already known and no intermediate screenshot is needed; its children execute open-loop.
+- When the next few targets are already visible and will not move (the buttons of a keypad, several fields of one form, a field and then its text), do them together in one `Sequence`; its children execute open-loop. When an action opens, closes or changes the view (an app, a menu, a dialog, a page), end the turn with it and look at the new screenshot.
 - `KeyDown`, `KeyUp`, `MouseDown`, and `MouseUp` preserve input state across turns. Release held input explicitly when it is no longer needed.
 - Any `keys` list may contain at most 128 non-empty key names; each key name is limited to 1,024 characters.
 - `Swipe` is the only scrolling action and always scrolls at the current cursor position.
