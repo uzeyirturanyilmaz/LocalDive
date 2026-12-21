@@ -24,6 +24,8 @@ if _ok:
     _user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
     _user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
     _user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+    _dwmapi = ctypes.WinDLL("dwmapi")
+    _dwmapi.DwmFlush.restype = ctypes.c_long
 
 
 def exclude_from_capture(hwnd: int) -> bool:
@@ -31,6 +33,15 @@ def exclude_from_capture(hwnd: int) -> bool:
     if not _ok or not hwnd:
         return False
     return bool(_user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
+
+
+def can_wait_for_frame() -> bool:
+    return _ok
+
+
+def wait_for_frame() -> bool:
+    """Blocks until the desktop has been composed once, which happens at the screen's own refresh rate."""
+    return _ok and _dwmapi.DwmFlush() == 0
 
 
 def include_in_capture(hwnd: int) -> bool:

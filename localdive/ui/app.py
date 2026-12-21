@@ -24,10 +24,10 @@ ROOT = HERE.parents[1]
 
 STATES = ["bosta", "dinliyor", "dusunuyor", "uyguluyor", "onay", "duraklatildi", "gizli"]
 NAMES = ["Boşta", "Dinliyor", "Düşünüyor", "Uyguluyor", "Onay bekliyor", "Duraklatıldı", "Boşta", "Konuşuyor"]
-TONES = ["#cedbea", "#63f5d3", "#aabaff", "#64f1d2", "#ffce83", "#c7d3e5", "#cedbea", "#64f1d2"]
+TONES = ["#8e8e93", "#0a84ff", "#0a84ff", "#0a84ff", "#ff9f0a", "#ff9f0a", "#8e8e93", "#0a84ff"]
 
 OVERLAY_W, OVERLAY_H = 560, 760
-FLY_W, FLY_H = 424, 640
+FLY_W, FLY_H = 424, 720
 HOVER_REVEAL_S = 0.6  # rest the pointer this long on the hidden island's place to bring it back
 
 
@@ -217,7 +217,7 @@ def draw_state_icon(state: int, size: int = 64, angle: float = 0.0) -> QPixmap:
     p.setRenderHint(QPainter.Antialiasing)
     p.scale(size / 64, size / 64)
     p.setPen(Qt.NoPen)
-    p.setBrush(QColor("#182430"))
+    p.setBrush(QColor("#000000"))
     p.drawRoundedRect(QRectF(2, 2, 60, 60), 17, 17)
     tone = QColor(TONES[state])
     pen = QPen(tone, 5.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)

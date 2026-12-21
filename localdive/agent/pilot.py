@@ -14,6 +14,7 @@ from . import brake, hands, screen, uia, venus
 from .loop import RunControl, STOPPED, _Stopped
 from .types import RunResult, StepRecord
 from .world import World
+from ..motion import travel_s
 
 WALL_CLOCK_S = 3600
 DECLINED = "Onay verilmedi; durdum."
@@ -26,6 +27,15 @@ LABELS = {
     "key_down": "Tuşları basılı tut", "key_up": "Tuşları bırak", "mouse_down": "Fare tuşunu basılı tut",
     "mouse_up": "Fare tuşunu bırak", "wait": "Bekle", "note": "Not al",
 }
+# What the caption beside the cursor says while the action runs.
+CAPTIONS = {
+    "click": "Tıklıyor", "double_click": "Çift tıklıyor", "triple_click": "Seçiyor", "right_click": "Sağ tıklıyor",
+    "middle_click": "Orta tuşla tıklıyor", "hover": "Üzerine geliyor", "drag": "Sürüklüyor", "scroll": "Kaydırıyor",
+    "type": "Yazıyor", "hotkey": "Tuşa basıyor", "key_down": "Tuşu basılı tutuyor", "key_up": "Tuşu bırakıyor",
+    "mouse_down": "Basılı tutuyor", "mouse_up": "Bırakıyor", "wait": "Bekliyor", "note": "Not alıyor",
+}
+KEY_NAMES = {"win": "Windows", "pagedown": "Page Down", "pageup": "Page Up",
+             "left": "←", "right": "→", "up": "↑", "down": "↓", "space": "Boşluk", "backspace": "Geri"}
 THOUGHT = re.compile(r"(<think(?:ing)?>)(.*?)(</think(?:ing)?>)", re.S)
 PAIR = r"([0-9]{1,3})\s*,\s*([0-9]{1,3})"
 BOX = rf"(?:\(\s*{PAIR}\s*\)|\[\s*{PAIR}\s*\])"
@@ -102,6 +112,15 @@ def _window_id(window):
     return window.hwnd if window else None
 
 
+def _detail(action, name, focused):
+    """The second half of the caption. Dictated text is left out: the field may be a password."""
+    if action.kind in {"hotkey", "key_down", "key_up"}:
+        return " + ".join(KEY_NAMES.get(key, key.capitalize()) for key in action.keys or ())
+    if action.kind == "type":
+        name = _plain_name(getattr(focused, "name", ""))
+    return name[:60]
+
+
 class Pilot(RunControl):
     def __init__(self, llm, settings, events, world=None, confirm_timeout=None, *, input_device=None,
                  hit_test=None, focused=None, is_dialog=None, cursor_pos=None, trace_dir=None):
@@ -118,6 +137,7 @@ class Pilot(RunControl):
         self.cursor_pos = cursor_pos or hands.cursor
         self._gaze_last = None
         self._gaze_time = -math.inf
+        self._arrive_at = -math.inf
 
     def begin_command(self):
         self._stop.clear()
@@ -140,7 +160,16 @@ class Pilot(RunControl):
         if self._stop.wait(seconds):
             raise _Stopped()
 
+    def _head_for(self, point):
+        """Notes when the cursor on screen reaches the point; the real click waits for it."""
+        origin = self._gaze_last or point
+        if point != origin:
+            self._arrive_at = time.monotonic() + travel_s(math.dist(origin, point), True)
+        self._gaze_last = point
+
     def _emit_gaze(self, point, phase, certain=False):
+        if certain:
+            self._head_for(point)
         self._gaze_last = point
         self._gaze_time = time.monotonic()
         try:
@@ -272,9 +301,10 @@ class Pilot(RunControl):
             moved = None
             if status in {"executed", "confirmed"}:
                 if point is not None:
-                    self._gaze_last = point
+                    self._head_for(point)
                 self.events.emit("step", label=label, index=index,
-                                 target={"x": point[0], "y": point[1]} if point else None, ring=False)
+                                 target={"x": point[0], "y": point[1]} if point else None, ring=False,
+                                 caption=CAPTIONS[action.kind], detail=_detail(action, name, identity[3]))
                 if action.kind == "note":
                     notes.append(action.text)
                     feedback.append("Not kaydedildi.")
@@ -291,7 +321,7 @@ class Pilot(RunControl):
 
                     completed = self.hands.execute(
                         action, point, _pixel(frame, *action.end) if action.end else None,
-                        same_window=same_window,
+                        same_window=same_window, travel=max(0.12, self._arrive_at - time.monotonic()),
                     )
                     if completed is not False and action.kind in hands.CLICKS:
                         try:

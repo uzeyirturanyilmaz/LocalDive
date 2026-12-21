@@ -55,6 +55,26 @@ footer{border-top:1px solid #ffffff1c;margin-top:8px;padding-top:4px}
 .hint{justify-content:space-between;color:#c1cbd5;font-size:12px;padding:4px 8px;gap:4px}
 .hint svg{width:15px;height:15px}
 kbd{font:12px "Segoe UI";border:1px solid #ffffff50;border-radius:4px;padding:1px 4px}
+/* same language as the island: black, system grays, one blue */
+body{color:#fff;letter-spacing:-.1px}
+button:focus-visible{outline-color:#0a84ff}
+#fly{padding:16px;border-radius:26px;background:#000!important;border:0!important;backdrop-filter:none!important;box-shadow:0 12px 32px #00000059,inset 0 0 0 .5px #ffffff2b!important;scrollbar-width:none;transition:opacity .22s,transform .5s cubic-bezier(.22,1.18,.36,1)}
+.badge{background:#1c1c1e;box-shadow:none;border-radius:50%}
+#step,#server,.label,.entry svg,.model small,#panel,#micPanel,#panel .muted,.hint{color:#ebebf599}
+.actions button{height:42px;border-radius:21px;background:#76768038;transition:transform .4s cubic-bezier(.3,1.25,.4,1),background .25s}
+#stop,#stop:enabled:hover{background:#ff453a;color:#fff}
+#stop:enabled:hover{filter:brightness(1.12)}
+button:active{transform:scale(.96)}
+#meta{background:#1c1c1e;border:0;border-radius:18px}
+#meta span+span{border-color:#ffffff14}
+#meta svg,.model[aria-pressed=true] svg:last-child,#panel em{color:#409cff}
+.entry{border-radius:12px}
+.model[aria-pressed=true],#panel,#micPanel{background:#1c1c1e}
+#panel,#micPanel{border-radius:14px}
+#startup[aria-checked=true] i{background:#30d158}
+#startup[aria-checked=true] i:before{background:#fff}
+footer{border-color:#ffffff14}
+kbd{border:0;background:#76768038;border-radius:5px;padding:2px 6px}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 <aside id="fly" aria-label="LocalDive sistem tepsisi">
@@ -74,7 +94,7 @@ kbd{font:12px "Segoe UI";border:1px solid #ffffff50;border-radius:4px;padding:1p
 <div id="micPanel" hidden>Varsayılan mikrofon<br><span style="color:#9fb0c3">Mikrofon seçimi yakında.</span></div>
 <button class="entry" id="startup" role="switch" aria-checked="false">Başlangıçta çalıştır<i></i></button>
 <footer><button class="entry" id="exit">Çıkış</button>
-<div class="hint row"><span><kbd>Esc</kbd> <kbd>Esc</kbd>: durdur</span><span class="row" id="mouse">Fareyi oynatınca kontrol sende</span></div></footer>
+<div class="hint row"><span><kbd>Esc</kbd> <kbd>Esc</kbd>: durdur</span><span class="row" id="mouse">Fareyi oynatman durdurmaz</span></div></footer>
 </aside>
 <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 <script src="../overlay/bridge.js"></script>
@@ -99,7 +119,7 @@ const svg=s=>'<svg aria-hidden="true" viewBox="0 0 24 24">'+s+'</svg>'
 const icon=name=>svg('<path d="'+paths[name]+'"/>')
 const keys=['bosta','dinliyor','dusunuyor','uyguluyor','onay','duraklatildi','gizli']
 const names=['Boşta','Dinliyor','Düşünüyor','Uyguluyor','Onay bekliyor','Duraklatıldı','Boşta']
-const tones=['#cedbea','#63f5d3','#aabaff','#64f1d2','#ffce83','#c7d3e5','#cedbea','#64f1d2']
+const tones=['#8e8e93','#0a84ff','#0a84ff','#0a84ff','#ff9f0a','#ff9f0a','#8e8e93','#0a84ff']
 const T={state:0,plan:[],cur:0,label:'',gaze:'',model:'',latency:null,used:null,total:null,connected:true,language:''}
 const fly=$('fly')
 

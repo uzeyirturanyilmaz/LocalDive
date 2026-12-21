@@ -238,6 +238,7 @@ class Service:
                     if self._paused or self._cancelled.is_set():
                         return
                     step["ring"] = payload["ring"]
+                step.update({key: payload[key] for key in ("caption", "detail") if payload.get(key)})
                 self._send(step)
         elif type == "confirm":
             rid = payload["id"]

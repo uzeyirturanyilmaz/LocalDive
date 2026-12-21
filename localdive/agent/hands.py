@@ -4,9 +4,11 @@ from __future__ import annotations
 import ctypes
 import re
 import threading
+import time
 from ctypes.wintypes import POINT
 
 from . import executor as ex
+from ..motion import min_jerk
 
 ALIASES = {
     "return": "enter", "control": "ctrl", "super": "win", "meta": "win", "cmd": "win",
@@ -64,15 +66,15 @@ class Hands:
     def glide(self, point, duration=0.12):
         sx, sy = cursor()
         x, y = point
-        for i in range(1, 13):
-            t = i / 12
-            t = t * t * (3 - 2 * t)
+        started, t = time.monotonic(), 0.0
+        while t < 1:
+            if self.stopped.wait(0.006):
+                return
+            t = min(1.0, (time.monotonic() - started) / duration)
             with self._lock:
                 if self.stopped.is_set():
                     return
-                self._move((round(sx + (x - sx) * t), round(sy + (y - sy) * t)))
-            if self.stopped.wait(duration / 12):
-                return
+                self._move((round(sx + (x - sx) * min_jerk(t)), round(sy + (y - sy) * min_jerk(t))))
 
     def _press(self, point, down, up):
         if self.stopped.is_set():
@@ -86,10 +88,11 @@ class Hands:
             ex.mouse(0, 0, self._buttons[down])
             del self._buttons[down]
 
-    def execute(self, action, point=None, end=None, *, same_window=None):
+    def execute(self, action, point=None, end=None, *, same_window=None, travel=0.12):
+        """travel: seconds the mouse takes to the point, so that it arrives together with the cursor on screen."""
         kind = action.kind
         if point is not None and kind != "scroll":
-            self.glide(point)
+            self.glide(point, travel)
         if same_window is not None and kind != "mouse_up" and not same_window():
             return False
         if kind in CLICKS:

@@ -4,96 +4,109 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>LocalDive</title>
 <style>
-/* Google Fonts DM Sans, bundled for Qt's local page and offline use. */
-@font-face{font-family:"DM Sans";font-style:normal;font-weight:400 700;font-display:swap;src:url(dm-sans-latin-ext.woff2) format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
-@font-face{font-family:"DM Sans";font-style:normal;font-weight:400 700;font-display:swap;src:url(dm-sans-latin.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+:root{--ease:cubic-bezier(.32,.72,0,1);--spring:cubic-bezier(.3,1.25,.4,1);--blue:#0a84ff;--orange:#ff9f0a;--dim:#ebebf599;--fill:#76768038}
 *{box-sizing:border-box}
 html,body{background:transparent}
 body{margin:0;overflow:hidden;user-select:none}
-#island{position:absolute;top:10px;left:50%;transform:translateX(-50%);width:min(422px,96vw);z-index:2;border-radius:25px;font:500 15px "DM Sans","Segoe UI",sans-serif;letter-spacing:-.35px;color:#fff}
-#skin{position:absolute;inset:0;z-index:-1;border-radius:inherit;transform-origin:top left;background:linear-gradient(180deg,#181818 0,#080808 8px,#050505f9 25px);backdrop-filter:blur(12px);box-shadow:0 6px 18px #0003,0 1px 3px #0004}
-#skin:before{content:"";position:absolute;pointer-events:none;top:0;left:19px;right:19px;height:1px;background:linear-gradient(90deg,transparent,#fff9 18%,#fff5 60%,transparent)}
+#island{position:absolute;top:10px;left:50%;transform:translateX(-50%);width:max-content;min-width:150px;max-width:min(440px,96vw);z-index:2;font:500 15px/20px "Segoe UI Variable Text","Segoe UI",sans-serif;letter-spacing:-.1px;color:#fff}
+#island:not(.mini){width:min(420px,96vw)}
+#skin{position:absolute;left:0;top:0;width:100%;height:100%;z-index:-1;border-radius:23px;background:#000;box-shadow:0 10px 28px #0000004d,0 2px 6px #00000040,inset 0 0 0 .5px #ffffff2b}
+#content{overflow:hidden;border-radius:23px}
 button,input{font:inherit;color:inherit;letter-spacing:inherit;border:0;background:none}
 button,summary{cursor:pointer}
-button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid white;outline-offset:2px}
-button{transition:transform .25s cubic-bezier(.32,.72,0,1),opacity .25s}
-button:active{transform:scale(.97)}
-svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+button{transition:transform .4s var(--spring),background .25s,opacity .25s}
+button:active{transform:scale(.94)}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .row{display:flex;align-items:center}
 .fill{flex:1;min-width:0}
 [hidden]{display:none!important}
-#head{height:46px;gap:14px;width:100%;padding:0 19px 0 9px;white-space:nowrap;touch-action:none}
-#status{height:100%;padding:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#island:not(.mini):is([data-state="1"],[data-state="3"]) #head{height:auto;min-height:46px;padding-block:7px}
+#head{height:46px;gap:11px;width:100%;padding:0 14px 0 16px;white-space:nowrap;touch-action:none}
+#status{height:100%;padding:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+#island[data-state="0"]:not(.replied) #status{color:var(--dim);font-weight:500}
+#island[data-state="2"].mini:not(.replied) #status{color:transparent;background:linear-gradient(100deg,#ffffff80 35%,#fff 50%,#ffffff80 65%) 0/250% 100%;background-clip:text;-webkit-background-clip:text;animation:shimmer 2.2s linear infinite}
+@keyframes shimmer{from{background-position:120% 0}to{background-position:-30% 0}}
+#island:not(.mini):is([data-state="1"],[data-state="3"]) #head{height:auto;min-height:46px;padding-block:9px}
 #island:not(.mini):is([data-state="1"],[data-state="3"]) #status{white-space:normal;overflow-wrap:anywhere}
-#intent{flex:none;font-size:12px;font-weight:700;letter-spacing:0;line-height:28px;padding:0 14px;border-radius:20px;background:#f7f7f7;color:#080808;max-width:122px;overflow:hidden;text-overflow:ellipsis}
-#level{width:33px;flex:none;justify-content:center;gap:3px;margin-left:3px}
-#level i{width:3px;border-radius:3px;background:#fff;height:6px}
-#level i:nth-child(2){height:15px}
-#level i:nth-child(3){height:23px}
-#level i:nth-child(4){height:12px}
-#level i:nth-child(5){height:5px}
-#level.live i{animation:pulse 3.8s ease-in-out infinite alternate}
-#level.live i:nth-child(even){animation-delay:-2s}
-@keyframes pulse{to{transform:scaleY(.6)}}
-.spinner{display:flex;animation:spin 1.3s linear infinite}
+#intent{flex:none;font-size:12px;font-weight:600;letter-spacing:0;line-height:24px;padding:0 10px;border-radius:12px;background:var(--fill);color:#fff;max-width:122px;overflow:hidden;text-overflow:ellipsis}
+#level{width:22px;height:22px;flex:none;justify-content:center;gap:2.5px}
+#level i{width:3px;border-radius:3px;background:var(--dim);height:4px;transition:height .4s var(--spring),background .3s}
+#level.live i{background:var(--blue);height:18px;animation:wave 1s ease-in-out infinite alternate}
+#level.live i:nth-child(1){animation-duration:.92s;animation-delay:-.5s}
+#level.live i:nth-child(2){animation-duration:.74s;animation-delay:-.2s}
+#level.live i:nth-child(3){animation-duration:.63s;animation-delay:-.7s}
+#level.live i:nth-child(4){animation-duration:.81s;animation-delay:-.4s}
+#level.live i:nth-child(5){animation-duration:1.03s;animation-delay:-.1s}
+@keyframes wave{from{transform:scaleY(.24)}to{transform:scaleY(1)}}
+.ring{width:22px;height:22px;stroke-width:3.4;color:var(--blue)}
+.ring circle:first-child{stroke:#0a84ff40}
+.ring.turn{animation:spin 1.15s linear infinite}
+.ring circle+circle{transition:stroke-dasharray .7s var(--ease)}
+[data-state="4"] #level,[data-state="5"] #level{color:var(--orange)}
 @keyframes spin{to{transform:rotate(360deg)}}
-#fold{display:flex;align-items:center;justify-content:center;gap:3px;width:20px;height:26px;padding:0;flex:none}
-#fold:before,#fold:after{content:"";width:3px;height:3px;border-radius:50%;background:#aaa}
-#island:not(.mini) #fold:after{display:none}
-#island:not(.mini) #fold:before{width:12px;height:2px;border-radius:2px}
-#stop{display:grid;place-items:center;width:34px;height:34px;flex:none;padding:0;border-radius:50%;margin-left:-10px;margin-right:-13px}
-#stop:before{content:"";grid-area:1/1;width:19px;height:19px;border:1px solid #fff;border-radius:50%}
-#stop:after{content:"";grid-area:1/1;width:7px;height:7px;border-radius:1px;background:#fff}
-#stop:hover{background:#ffffff19}
-#stop:focus-visible{outline-offset:0}
-#resume{font-size:14px;font-weight:600;background:white;color:black;padding:0 12px;height:28px;border-radius:20px;flex:none}
-#body{padding:0 21px 17px;transform-origin:top}
+#fold{display:grid;place-items:center;width:28px;height:28px;padding:0;flex:none;border-radius:50%;color:var(--dim);margin-right:-4px}
+#fold:before{content:"";width:7px;height:7px;border:solid currentColor;border-width:0 1.8px 1.8px 0;border-radius:1px;transform:translateY(-2px) rotate(45deg);transition:transform .45s var(--spring)}
+#island:not(.mini) #fold:before{transform:translateY(2px) rotate(225deg)}
+#fold:hover,#stop:hover{background:var(--fill)}
+#stop{display:grid;place-items:center;width:34px;height:34px;flex:none;padding:0;border-radius:50%;margin-left:-9px;margin-right:-9px}
+#stop:before{content:"";width:22px;height:22px;border-radius:50%;background:#ff453a;grid-area:1/1}
+#stop:after{content:"";width:8px;height:8px;border-radius:2px;background:#fff;grid-area:1/1}
+#stop:focus-visible{outline-offset:-2px}
+#resume{font-size:13px;font-weight:600;background:var(--blue);padding:0 13px;height:28px;border-radius:14px;flex:none}
+#body{padding:2px 16px 16px}
 .mini #body{display:none}
-#reply,#quote{margin:0 0 12px;max-height:144px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;line-height:22px;scrollbar-width:thin}
-#quote{color:#b4b4b4}
-#plan{position:relative;border-top:1px solid #303030;margin:0 0 12px}
-summary{list-style:none;gap:6px;color:#b4b4b4;font-size:14px;padding:7px 0 2px}
+#reply,#quote{margin:0 0 14px;max-height:154px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;line-height:22px;scrollbar-width:thin;scrollbar-color:#ffffff40 transparent}
+#quote{color:var(--dim)}
+#plan{position:relative;margin:0 0 14px;background:#1c1c1e;border-radius:16px;padding:6px 14px}
+summary{list-style:none;gap:8px;color:var(--dim);font-size:13px;line-height:28px}
+#count{font-variant-numeric:tabular-nums}
+#action{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 summary::-webkit-details-marker{display:none}
-#plan[open] summary{position:absolute;right:0;top:7px;padding:0;opacity:0}
+summary svg{width:15px;height:15px;transition:transform .45s var(--spring);display:block}
+#plan[open] summary{position:absolute;right:12px;top:6px;padding:0;opacity:0;transition:opacity .2s}
 #plan:hover summary,#plan summary:focus-visible{opacity:1}
 #plan[open] summary #count,#plan[open] summary #action{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 #plan[open] summary svg{transform:rotate(180deg)}
-#progress{display:flex;gap:5px;margin:6px 0}
-#progress i{height:4px;flex:1;background:#252525;border-radius:4px}
-#progress .done{background:#aaa}
-#progress .current{background:linear-gradient(90deg,#fff 56%,#252525 56%)}
+#progress{display:flex;gap:4px;margin:4px 0 8px}
+#progress i{height:4px;flex:1;background:var(--fill);border-radius:4px}
+#progress .done{background:var(--blue)}
+#progress .current{background:linear-gradient(90deg,var(--blue) 50%,#0a84ff40 50%)}
 #plan[open] #progress{display:none}
-ol{margin:0;padding:7px 0 2px;list-style:none;max-height:200px;overflow:auto;scrollbar-width:thin}
-li{min-height:36px;display:flex;align-items:center;gap:15px;color:#b4b4b4;font-size:14px;overflow-wrap:anywhere;padding-right:22px}
-li::before{content:attr(data-number);width:18px;flex:none;text-align:center;font-size:12px;font-weight:700;letter-spacing:0}
+ol{margin:0;padding:0;list-style:none;max-height:204px;overflow:auto;scrollbar-width:none}
+li{min-height:34px;display:flex;align-items:center;gap:12px;color:var(--dim);font-size:14px;line-height:19px;overflow-wrap:anywhere;padding:4px 22px 4px 0}
+li::before{content:attr(data-number);width:20px;height:20px;line-height:20px;border-radius:50%;flex:none;text-align:center;font-size:11px;font-weight:600;background:var(--fill)}
+li.done::before{background:#0a84ff33;color:#409cff}
 li[aria-current]{font-weight:600;color:#fff}
-li[aria-current]::before{background:white;color:#050505;border-radius:50%;height:18px;line-height:18px}
-#command{gap:10px;border-radius:23px;height:42px;background:#202020;padding:0 8px 0 14px}
-#command input{flex:1;font-size:14px;user-select:text}
-input::placeholder{color:#bdbdbd}
-#command button{display:grid;place-items:center;width:27px;height:27px;background:#eee;color:#080808;border-radius:50%;font-size:18px;font-weight:600;padding:0}
-#island.confirm{width:min(378px,96vw)}
-.confirm #head{position:absolute;top:12px;right:8px;width:auto;height:34px;padding:0;z-index:1}
+li[aria-current]::before{background:var(--blue);color:#fff}
+#command{gap:8px;border-radius:20px;height:40px;background:#1c1c1e;padding:0 6px 0 15px;transition:box-shadow .25s}
+#command:focus-within{box-shadow:inset 0 0 0 1.5px #0a84ffb3}
+#command input{flex:1;font-size:14px;user-select:text;outline:0}
+input::placeholder{color:var(--dim)}
+#command button{display:grid;place-items:center;width:28px;height:28px;background:var(--fill);color:var(--dim);border-radius:50%;padding:0}
+#command button svg{width:16px;height:16px;stroke-width:2.4}
+#command input:not(:placeholder-shown)+button{background:var(--blue);color:#fff}
+#island.confirm{width:min(384px,96vw)}
+.confirm #head{position:absolute;top:12px;right:10px;width:auto;height:34px;padding:0;z-index:1}
 .confirm #head > :not(#stop){display:none}
 .confirm #stop{margin:0}
-.confirm #body{padding:20px 21px}
+.confirm #body{padding:18px}
 .question,.actions{display:flex;align-items:center}
-.question{font-size:18px;font-weight:600;letter-spacing:-.55px;gap:10px;padding-right:29px;min-height:23px}
+.question{font-size:17px;line-height:23px;font-weight:600;letter-spacing:-.2px;gap:10px;padding-right:36px;min-height:23px}
 #askLabel{text-align:left;font-weight:inherit;padding:0}
-small{font-size:12px;color:#bbb;font-weight:500;margin-left:auto;white-space:nowrap;align-self:flex-start;line-height:23px}
-.actions{gap:9px;margin-top:19px}
-.actions button{height:36px;border-radius:20px;font-size:14px;font-weight:600;flex:1;background:#252525}
-.actions button:last-child{background:white;color:black;flex:1.35}
-.actions button:hover{box-shadow:0 0 0 2px #fff6}
-.actions button:disabled{opacity:.45;cursor:default}
-#askText{margin-top:8px;background:#202020;border-radius:12px;padding:8px 10px;font-size:14px;line-height:20px;color:#fff;max-height:96px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;scrollbar-width:thin}
+small{font-size:13px;color:var(--orange);font-weight:600;font-variant-numeric:tabular-nums;margin-left:auto;white-space:nowrap;align-self:flex-start;line-height:23px}
+.actions{gap:8px;margin-top:18px}
+.actions button{height:40px;border-radius:20px;font-size:15px;font-weight:600;flex:1;background:var(--fill)}
+.actions button:last-child{background:var(--blue)}
+.actions button:hover{filter:brightness(1.15)}
+.actions button:disabled{opacity:.4;cursor:default}
+#askText{margin-top:12px;background:#1c1c1e;border-radius:14px;padding:10px 13px;font-size:14px;line-height:20px;color:#fff;max-height:112px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;scrollbar-width:thin;scrollbar-color:#ffffff40 transparent}
 .confirm:not(.editing) #body > :not(#ask){display:none}
-.confirm.editing #ask{margin-bottom:12px}
+.confirm.editing #ask{margin-bottom:14px}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 <main id="island" class="mini" aria-label="LocalDive">
 <div id="skin"></div>
+<div id="content">
 <div id="head" class="row">
 <div id="level" class="row" aria-hidden="true"></div><span id="intent" hidden></span>
 <button id="status" class="fill" aria-live="polite" aria-controls="body"></button>
@@ -106,15 +119,15 @@ small{font-size:12px;color:#bbb;font-weight:500;margin-left:auto;white-space:now
 <details id="plan"><summary class="row"><span id="count"></span><span class="fill" id="action"></span><span id="chev"></span></summary><div id="progress"></div><ol id="steps"></ol></details>
 <div id="ask" hidden><div class="question"><button type="button" id="askLabel" aria-controls="command"></button><small id="time"></small></div><div id="askText" hidden></div>
 <div class="actions"><button id="no">İptal</button><button id="yes">Onayla</button></div></div>
-<form id="command" class="row"><input class="fill" id="input" placeholder="Komut yaz…" aria-label="Komut yaz" autocomplete="off"><button id="submit" type="submit" title="Komutu gönder" aria-label="Komutu gönder">↑</button></form>
-</div></main>
+<form id="command" class="row"><input class="fill" id="input" placeholder="Komut yaz…" aria-label="Komut yaz" autocomplete="off"><button id="submit" type="submit" title="Komutu gönder" aria-label="Komutu gönder"></button></form>
+</div></div></main>
 <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 <script src="bridge.js"></script>
 <script>
 const $=id=>document.getElementById(id)
 const paths={
 down:'M5 9l7 7 7-7',
-reload:'M20 9a9 9 0 1 0 0 7M20 3v6h-6',
+up:'M12 20V4M5 11l7-7 7 7',
 pause:'M8 5v14M16 5v14',clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2'
 }
 const svg=s=>'<svg aria-hidden="true" viewBox="0 0 24 24">'+s+'</svg>'
@@ -124,45 +137,79 @@ const names=['Boşta','Dinliyor','Düşünüyor','Uyguluyor','Onay bekliyor','Du
 const CFG={idle:10000,mini:4000}
 const S={state:undefined,prior:3,command:'',transcript:'',reply:'',intent:'',plan:[],current:0,action:'',gaze:'',confirm:null,connected:true,note:'',noteT:0,hidden:false}
 const bar=$('island'),input=$('input'),head=$('head')
-let collapsed=true,expandedByUser=false,miniTimer,idleTimer,interval,asleep=false,hovering=false
+let quiet=false,collapsed=true,expandedByUser=false,miniTimer,idleTimer,interval,asleep=false,hovering=false
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
 $('chev').innerHTML=icon('down')
+$('submit').innerHTML=icon('up')
 
-function motion(el,frames,duration=350){
- if(!reduced.matches)el.animate(frames,{duration,easing:'cubic-bezier(.32,.72,0,1)'})
+function motion(el,frames,duration=350,options){
+ if(!reduced.matches)return el.animate(frames,{duration,easing:'cubic-bezier(.32,.72,0,1)',...options})
 }
-function reveal(el){motion(el,[{opacity:0,transform:'translateY(-5px)'},{opacity:1,transform:'none'}],320)}
-// Keep outgoing controls isolated from live IDs and keyboard focus.
-function fadePrevious(){
+function reveal(el){motion(el,[{opacity:0,filter:'blur(6px)',transform:'translateY(5px)'},{opacity:1,filter:'blur(0)',transform:'none'}],420)}
+// Keep outgoing content isolated from live IDs and keyboard focus.
+function ghost(source,parent){
  if(reduced.matches||asleep||S.state===undefined)return
- const rect=bar.getBoundingClientRect()
+ const rect=source.getBoundingClientRect()
+ if(!rect.width)return
  const layer=document.createElement('div')
  layer.inert=true
- layer.style.cssText='position:fixed;pointer-events:none;z-index:3;left:'+rect.left+'px;top:'+rect.top+'px;width:'+rect.width+'px'
- const copy=bar.cloneNode(true)
- copy.querySelector('#skin').remove()
- copy.style.cssText+=';position:static;transform:none;translate:none;width:100%'
+ layer.style.cssText='position:fixed;pointer-events:none;z-index:3;left:'+rect.left+'px;top:'+rect.top+'px;width:'+rect.width+'px;height:'+rect.height+'px'
+ const copy=bar.cloneNode(source===bar)
+ if(source===bar)copy.querySelector('#skin').remove()
+ else copy.append(source.cloneNode(true))
+ copy.style.cssText+=';position:static;transform:none;translate:none;width:100%;max-width:none;height:100%'
  layer.attachShadow({mode:'closed'}).append(document.querySelector('style').cloneNode(true),copy)
  document.body.append(layer)
- layer.animate([{opacity:1},{opacity:0,transform:'translateY(-4px)'}],{duration:165,fill:'forwards'}).onfinish=()=>layer.remove()
+ layer.animate([{opacity:1,filter:'blur(0)'},{opacity:0,filter:'blur(7px)',transform:'translateY(-5px)'}],{duration:220,easing:'ease-out',fill:'forwards'}).onfinish=()=>layer.remove()
 }
-function morph(before){
- const after=bar.getBoundingClientRect()
- if(asleep||!before.width||!after.width)return
- const x=before.left-after.left
- if(x||before.width!==after.width||before.height!==after.height){
-  motion($('skin'),[{transform:'translateX('+x+'px) scale('+before.width/after.width+','+before.height/after.height+')'},{transform:'none'}],410)
-  reveal(head)
-  if(!collapsed)reveal($('body'))
+const fadePrevious=()=>ghost(bar)
+// The black shape is a set of springs. A new size redirects them with their present speed, so it never restarts.
+const shape={w:null,h:null,frame:0,at:0}
+const shapeGoal=()=>({w:bar.offsetWidth,h:bar.offsetHeight})  // layout size, unaffected by running animations
+function paintShape(goal){
+ const w=shape.w.v,h=shape.h.v,left=(goal.w-w)/2,radius=Math.min(h/2,28)
+ $('skin').style.cssText='left:'+left+'px;width:'+w+'px;height:'+h+'px;border-radius:'+radius+'px'
+ $('content').style.clipPath='inset(0px '+Math.max(0,goal.w-left-w)+'px '+Math.max(0,goal.h-h)+'px '+Math.max(0,left)+'px round '+radius+'px)'
+}
+function runShape(now){
+ const goal=shapeGoal(),dt=Math.min(.04,Math.max(.001,(now-shape.at)/1000))
+ shape.at=now
+ let busy=false
+ for(const [key,response,damping] of [['w',.44,.8],['h',.42,.84]]){
+  const s=shape[key],k=(2*Math.PI/response)**2,c=4*Math.PI*damping/response,n=Math.ceil(dt*480)
+  for(let i=0;i<n;i++){s.s+=(k*(goal[key]-s.v)-c*s.s)*dt/n;s.v+=s.s*dt/n}
+  if(Math.abs(goal[key]-s.v)>.15||Math.abs(s.s)>4)busy=true
  }
+ paintShape(goal)
+ if(busy)shape.frame=requestAnimationFrame(runShape)
+ else{shape.frame=0;settle()}
+}
+function settle(){
+ cancelAnimationFrame(shape.frame)
+ shape.frame=0
+ const goal=shapeGoal()
+ for(const key of ['w','h'])shape[key]={v:goal[key],s:0}
+ $('skin').style.cssText='border-radius:'+Math.min(goal.h/2,28)+'px'
+ $('content').style.clipPath=''
+ $('content').style.borderRadius=Math.min(goal.h/2,28)+'px'
+}
+function morph(){
+ if(!shape.w||asleep||reduced.matches){settle();return}
+ const goal=shapeGoal()
+ if(shape.frame||Math.abs(goal.w-shape.w.v)<.5&&Math.abs(goal.h-shape.h.v)<.5)return
+ paintShape(goal)
+ shape.at=performance.now()
+ shape.frame=requestAnimationFrame(runShape)
 }
 function sleep(value){
  if(value===asleep)return
  asleep=value
  bar.inert=value
  const end=value?'calc(-100% - 56px)':'0px'
- motion(bar,[{translate:getComputedStyle(bar).translate},{translate:'0px '+end}],420)
+ const style=getComputedStyle(bar)
+ motion(bar,[{translate:style.translate,scale:style.scale},{translate:'0px '+end,scale:value?'.7':'1'}],value?460:620,{easing:value?'cubic-bezier(.5,0,.75,.2)':'cubic-bezier(.22,1.18,.36,1)'})
  bar.style.translate='0px '+end
+ bar.style.scale=value?'.7':'1'
 }
 function scheduleIdle(){
  clearTimeout(idleTimer)
@@ -181,31 +228,39 @@ function interact(){
 }
 function stepLine(){
  const n=S.plan.length
- return (n?(S.current+1)+'/'+n+' · ':'')+(S.action||'')
+ return (n>1?(S.current+1)+'/'+n+' · ':'')+(S.action||'')
 }
 function updateStatus(){
+ const old=$('status').textContent,keep=!quiet&&!asleep&&S.state!==1&&collapsed
  const live=S.state===1&&S.transcript
  const showReply=S.reply&&S.state!==4
  $('level').hidden=!!S.intent&&S.state!==1
  $('intent').hidden=!S.intent
  $('intent').textContent=S.intent.startsWith('Görev:')?'Görev':S.intent
  $('intent').title=S.intent
- $('status').textContent=collapsed&&showReply?S.reply:live?S.transcript:
+ const text=collapsed&&showReply?S.reply:live?S.transcript:
   S.state===3&&S.action?(!collapsed&&S.command?S.command:stepLine()):
   S.state===2&&S.gaze?S.gaze:names[S.state]
+ if(text!==old){
+  if(keep&&old)ghost($('status'))
+  $('status').textContent=text
+  if(keep&&old)reveal($('status'))
+ }
+ bar.classList.toggle('replied',!!(collapsed&&showReply))
  $('status').title=$('status').textContent
  $('reply').hidden=!showReply
  if($('reply').textContent!==S.reply)$('reply').textContent=S.reply
 }
-function size(before){
+function size(own){
  const mini=S.state!==4&&!expandedByUser
- if(!before&&mini!==collapsed)fadePrevious()
- before??=$('skin').getBoundingClientRect()
+ const turned=mini!==collapsed
+ if(!own&&turned){fadePrevious();quiet=true}
  if(!expandedByUser&&S.confirm&&document.activeElement===input)$('askLabel').focus()
  if(mini&&!collapsed&&$('body').contains(document.activeElement))$('status').focus()
  collapsed=mini
  bar.classList.toggle('mini',collapsed)
  updateStatus()
+ if(!own)quiet=false
  $('status').setAttribute('aria-expanded',!collapsed)
  bar.classList.toggle('confirm',!!S.confirm)
  bar.classList.toggle('editing',expandedByUser)
@@ -213,7 +268,8 @@ function size(before){
  $('fold').setAttribute('aria-expanded',!collapsed)
  $('fold').title=collapsed?'Genişlet':'Küçült'
  $('fold').setAttribute('aria-label',$('fold').title)
- morph(before)
+ morph()
+ if(!own&&turned){reveal(head);if(!collapsed)reveal($('body'))}
 }
 function quoteText(){
  if(S.note)return S.note
@@ -231,7 +287,7 @@ function refresh(){
  $('action').textContent=S.action||S.plan[cur]||''
  if(total&&!$('steps').children.length)$('plan').open=true
  $('steps').innerHTML=''
- S.plan.forEach((s,i)=>{const li=document.createElement('li');if(i===cur)li.setAttribute('aria-current','step');li.dataset.number=i<cur?'✓':i+1;li.textContent=s;$('steps').append(li)})
+ S.plan.forEach((s,i)=>{const li=document.createElement('li');if(i===cur)li.setAttribute('aria-current','step');if(i<cur)li.className='done';li.dataset.number=i<cur?'✓':i+1;li.textContent=s;$('steps').append(li)})
  $('progress').innerHTML=S.plan.map((s,i)=>'<i class="'+(i<cur?'done':i===cur?'current':'')+'"></i>').join('')
  const c=S.confirm
  $('ask').hidden=!c
@@ -244,9 +300,8 @@ function refresh(){
  }
 }
 function update(){
- const before=$('skin').getBoundingClientRect()
  refresh()
- size(before)
+ size()
 }
 function setNote(text){
  clearTimeout(S.noteT)
@@ -267,8 +322,9 @@ function startCountdown(sec){
 }
 function render(n){
  if(n===S.state){update();return}
- fadePrevious()
- const before=$('skin').getBoundingClientRect()
+ // Looking and acting alternate at every step: only the words change then, the island stays still.
+ const working=[2,3].includes(n)&&[2,3].includes(S.state)&&collapsed
+ if(!working){fadePrevious();quiet=true}
  if(n===5&&[1,2,3,4].includes(S.state))S.prior=S.state
  else if(n!==5)S.prior=3
  S.state=n
@@ -283,14 +339,18 @@ function render(n){
  $('stop').hidden=n<1||n>5
  $('resume').hidden=n!==5
  $('level').classList.toggle('live',n===1)
- $('level').innerHTML=n===3?svg('<circle cx="12" cy="12" r="9" stroke="#ffffff38" stroke-width="3"/><circle cx="12" cy="12" r="9" stroke-width="3" stroke-dasharray="32 60" transform="rotate(-90 12 12)"/><circle cx="12" cy="12" r="2" fill="currentColor"/>'):n===5?icon('pause'):n===4?icon('clock'):n===2?'<span class="spinner">'+icon('reload')+'</span>':'<i></i>'.repeat(5)
+ const look=n===2||n===3?'work':n
+ if($('level').dataset.look!==String(look)){
+  $('level').dataset.look=look
+  $('level').innerHTML=look==='work'?'<svg class="ring turn" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="9.5" stroke-dasharray="18 60" transform="rotate(-90 12 12)"/></svg>':n===5?icon('pause'):n===4?icon('clock'):'<i></i>'.repeat(5)
+ }
  $('plan').open=!!S.plan.length
  refresh()
  sleep(S.hidden)
- size(before)
+ size(true)
+ quiet=false
  scheduleIdle()
- reveal($('status'))
- if(!collapsed)reveal($('body'))
+ if(!working){reveal(head);if(!collapsed)reveal($('body'))}
 }
 function answer(ok){
  const c=S.confirm
@@ -321,9 +381,8 @@ bar.onclick=interact
 bar.onwheel=interact
 $('plan').querySelector('summary').onclick=e=>{
  e.preventDefault()
- const before=$('skin').getBoundingClientRect()
  $('plan').open=!$('plan').open
- morph(before)
+ morph()
 }
 input.oninput=()=>{expand(true);scheduleIdle()}
 bar.onkeydown=e=>{
@@ -355,11 +414,10 @@ LD.handler=m=>{
   update();break
  case 'reply':S.reply=m.text||'';update();break
  case 'transcript':{
-  const rect=$('skin').getBoundingClientRect()
   S.transcript=m.text||''
   if(m.final&&m.text){S.command=m.text;S.note=''}
   updateStatus()
-  if(S.state===1)morph(rect)
+  if(S.state===1)morph()
   else if(m.final)update()
   break}
  case 'plan':
@@ -368,12 +426,12 @@ LD.handler=m=>{
   S.action=S.plan[S.current]||''
   update();break
  case 'step':
-  S.action=m.label||S.plan[m.index]||''
+  S.action=(m.caption?m.caption+(m.detail?' · '+m.detail:''):m.label)||S.plan[m.index]||''
   if(typeof m.index==='number'&&S.plan.length&&m.index<S.plan.length)S.current=m.index
   update();break
  case 'gaze':
   S.gaze=({think:'Bakıyor',act:'Karar veriyor'})[m.phase]||''
-  updateStatus();break
+  updateStatus();morph();break
  case 'confirm':
   S.confirm={id:m.id,kind:m.kind||'action',label:m.label||'',text:m.text||null}
   if(S.state!==4)render(4);else update()
@@ -407,7 +465,7 @@ function report(){
  const k=JSON.stringify(o)
  if(k!==lastRect){lastRect=k;LD.send(o)}
 }
-new ResizeObserver(report).observe(bar)
+new ResizeObserver(()=>{report();morph()}).observe(bar)
 setInterval(report,40)
 render(0)
 </script>
