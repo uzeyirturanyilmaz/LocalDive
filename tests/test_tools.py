@@ -160,11 +160,16 @@ def test_wait_and_focus_window(monkeypatch):
 ])
 def test_url_shell_execution(monkeypatch, name, args, url):
     opened = []
-    monkeypatch.setattr(tools.os, "startfile", opened.append)
-    monkeypatch.setattr(tools, "_bring_forward", lambda *_: False)
-    result = tools.run_tool(name, args, context())
+    window = WindowInfo(1, "Önceki sayfa", "chrome.exe", (0, 0, 800, 600), 0, False, False, True)
+
+    def open_page(value):
+        opened.append(value)
+        window.title = "Yeni sonuç"
+
+    monkeypatch.setattr(tools.os, "startfile", open_page)
+    result = tools.run_tool(name, args, context([window]))
     assert result.ok and opened == [url]
-    assert not result.data["focused"] and tools.FOCUS_FAILED in result.message
+    assert result.data["focused"] and "Yeni sonuç" in result.message
     assert not tools.run_tool("open_url", {"url": "file:///C:/Windows/notepad.exe"}, context()).ok
     assert opened == [url]
 
@@ -175,6 +180,65 @@ def test_bring_forward_propagates_focus_failure(monkeypatch):
     monkeypatch.setattr(apps, "focus", focus)
     assert not tools._bring_forward(context([window]), ("chrome.exe",), timeout_s=0)
     focus.assert_called_once_with(window)
+
+
+@pytest.mark.parametrize("browser_shortcut", [False, True])
+def test_open_gmail_waits_for_changed_page_and_foreground(monkeypatch, browser_shortcut):
+    old = WindowInfo(1, "Google One - Google Chrome", "chrome.exe", (0, 0, 800, 600), 0, False, False, True)
+    new = WindowInfo(2, "Yeni sekme - Google Chrome", "chrome.exe", (0, 0, 800, 600), 0, False, False, False)
+    windows = [old]
+    shortcut = apps.App(("Gmail",), "Gmail.lnk", ("chrome.exe",)) if browser_shortcut else None
+    monkeypatch.setattr(apps, "resolve_app", lambda _: shortcut)
+    opened = []
+    monkeypatch.setattr(tools.os, "startfile", opened.append)
+    ticks = []
+
+    def sleep(seconds):
+        ticks.append(seconds)
+        if len(ticks) == 1:
+            windows.append(new)
+        else:
+            new.title = "Gelen kutusu - Gmail - Google Chrome"
+
+    monkeypatch.setattr(tools, "time", SimpleNamespace(monotonic=lambda: sum(ticks), sleep=sleep))
+    focused = []
+
+    def focus(window):
+        focused.append(window.hwnd)
+        old.focused, window.focused = False, True
+        return True
+
+    monkeypatch.setattr(apps, "focus", focus)
+    result = tools.run_tool("open_app", {"name": "Gmail"}, context(windows))
+    assert result.ok and "Gelen kutusu" in result.message
+    assert opened == ["https://mail.google.com/"] and focused == [2] and len(ticks) == 3
+
+
+@pytest.mark.parametrize("title, expected", [("Google One - Google Chrome", False),
+                                             ("Gelen kutusu - Gmail - Google Chrome", True)])
+def test_web_open_reports_unchanged_title_unless_already_on_requested_site(monkeypatch, title, expected):
+    window = WindowInfo(1, title, "chrome.exe", (0, 0, 800, 600), 0, False, False, True)
+    elapsed = [0]
+    monkeypatch.setattr(tools, "time", SimpleNamespace(monotonic=lambda: elapsed[0],
+                                                     sleep=lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds)))
+    monkeypatch.setattr(tools.os, "startfile", lambda _: None)
+    result = tools.run_tool("open_url", {"url": "https://mail.google.com/"}, context([window]))
+    assert result.ok == expected and title in result.message
+    assert elapsed[0] == (0 if expected else 6)
+
+
+@pytest.mark.parametrize("url", [
+    "https://mail.google.com/mail/?view=cm&to=unspoken@example.org",
+    "https://accounts.google.com/login?login_hint=unspoken@example.org",
+    "https://mail.google.com/mail/#compose?body=unsaid",
+])
+def test_open_url_confirms_unsaid_login_or_draft_params(monkeypatch, url):
+    monkeypatch.setattr(tools.os, "startfile", Mock())
+    confirm = Mock(return_value=False)
+    result = tools.run_tool("open_url", {"url": url}, context(confirm=confirm))
+    assert not result.ok and result.message == tools.DECLINED_MESSAGE
+    assert confirm.call_args.args[0] == "text"
+    tools.os.startfile.assert_not_called()
 
 
 @pytest.mark.parametrize(("mode", "verified"), [("value", True), ("unicode", True), ("failed", False)])

@@ -550,6 +550,8 @@ class Service:
                     # Tell the agent what is already done so it does not do it again.
                     task += "\nAlready done before you started: " + "; ".join(
                         tool_label(call["name"], call.get("args") or {}) for call in calls)
+                elif result.reason.startswith("Adres açma isteği iletildi."):
+                    task += "\nİlk araç sonucu: " + result.reason
             except Exception:
                 log.exception("Araç çalıştırılamadı")
         if not self._cancelled.is_set():

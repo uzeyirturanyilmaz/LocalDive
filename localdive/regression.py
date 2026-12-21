@@ -83,14 +83,26 @@ def _notepad_foreground(name: str, hwnd: int | None = None):
 
 
 def _prepare_notepad(timeout: float = 8.0):
-    fd, path = tempfile.mkstemp(prefix="localdive_test_", suffix=".txt")
+    from localdive.agent.world import list_windows
+    from localdive.tools import apps
+
+    scratch = ROOT / ".cloudex-tmp"
+    scratch.mkdir(exist_ok=True)
+    fd, path = tempfile.mkstemp(prefix="localdive_test_", suffix=".txt", dir=scratch)
     os.close(fd)
     subprocess.Popen(["notepad.exe", path])
     name = Path(path).name
     deadline = time.monotonic() + timeout
+    attempted = set()
     while True:
-        if window := _notepad_foreground(name):
-            return name, window.hwnd
+        for window in list_windows():
+            if not _notepad_title(vars(window), name):
+                continue
+            if not window.focused and window.hwnd not in attempted:
+                attempted.add(window.hwnd)
+                apps.focus(window)
+            if _notepad_foreground(name, window.hwnd):
+                return name, window.hwnd
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return None

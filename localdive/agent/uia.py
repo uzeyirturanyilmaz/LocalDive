@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import re
 import time
 from collections import deque
 from ctypes import wintypes
@@ -18,6 +19,8 @@ INTERACTIVE = {
     "RadioButtonControl", "ComboBoxControl", "ListItemControl", "TreeItemControl", "SplitButtonControl",
     "ToolBarControl", "MenuBarControl", "DataItemControl",
 }
+AD_LABEL = re.compile(r"^(?:sponsorlu|reklam|ad|sponsored)(?:\s*[·•:].*|\s*)$", re.I)
+ACTIONABLE = {"ButtonControl", "SplitButtonControl", "MenuItemControl", "HyperlinkControl", "EditControl"}
 
 
 @dataclass
@@ -28,10 +31,42 @@ class Element:
     rect: tuple[int, int, int, int]  # left, top, right, bottom in screen pixels
     automation_id: str = ""
     window: WindowInfo | None = None
+    ad: bool = False
+    parent_texts: tuple[str, ...] = ()
+    in_document: bool = False
 
     @property
     def center(self) -> tuple[int, int]:
         return (self.rect[0] + self.rect[2]) // 2, (self.rect[1] + self.rect[3]) // 2
+
+
+def _name(control) -> str:
+    return (control.Name or "").strip()
+
+
+def _rect(control) -> tuple[int, int, int, int]:
+    r = control.BoundingRectangle
+    return r.left, r.top, r.right, r.bottom
+
+
+def _ad_labels(control, name: str) -> tuple[str, ...]:
+    if AD_LABEL.fullmatch(name):
+        return (name,)
+    # The marker is often a sibling of the clickable link, underneath a card group.
+    if control.ControlTypeName not in {"GroupControl", "PaneControl", "ListItemControl", "CustomControl"}:
+        return ()
+    return tuple(label for child in control.GetChildren()[:12]
+                 if not child.IsOffscreen and AD_LABEL.fullmatch(label := _name(child)))
+
+
+def in_document(control) -> bool:
+    for _ in range(16):
+        if control is None or control.ControlTypeName == "WindowControl":
+            break
+        if control.ControlTypeName == "DocumentControl":
+            return True
+        control = control.GetParentControl()
+    return False
 
 
 def element_at(x: int, y: int) -> Element | None:
@@ -46,15 +81,45 @@ def element_at(x: int, y: int) -> Element | None:
             c = auto.ControlFromPoint(x, y)
             if c is None:
                 return None
-            r = c.BoundingRectangle
-            return Element(0, (c.Name or "").strip(), c.ControlTypeName.removesuffix("Control"),
-                           (r.left, r.top, r.right, r.bottom), c.AutomationId or "", window_at_point(x, y))
+            parents = []
+            parent = c
+            for _ in range(8):
+                parent = parent.GetParentControl()
+                if parent is None or parent.ControlTypeName in {"DocumentControl", "WindowControl"}:
+                    break
+                parents.append(parent)
+            labels = tuple(label for node in (c, *parents) for label in _ad_labels(node, _name(node)))
+            parent_texts = tuple(dict.fromkeys((*filter(None, map(_name, parents)), *labels)))
+            named = c
+            if not _name(c):
+                descendants = [c]
+                for depth in range(3):
+                    parent = parents[depth] if depth < len(parents) else None
+                    children = []
+                    for node in descendants[:8]:
+                        for child in node.GetChildren()[:12]:
+                            l, t, r, b = _rect(child)
+                            if not child.IsOffscreen and l <= x < r and t <= y < b:
+                                children.append(child)
+                    found = next((child for child in children if _name(child)), None)
+                    if found is not None or (parent is not None and _name(parent)):
+                        named = found if found is not None else parent
+                        break
+                    descendants = children
+                else:
+                    named = next((p for p in parents[3:] if _name(p)), c)
+            if named.ControlTypeName not in INTERACTIVE:
+                named = next((p for p in parents if p.ControlTypeName in ACTIONABLE and _name(p)), named)
+            return Element(0, _name(named), named.ControlTypeName.removesuffix("Control"),
+                           _rect(named), named.AutomationId or "", window_at_point(x, y),
+                           bool(labels or _ad_labels(named, _name(named))), parent_texts,
+                           in_document(c) if named.ControlTypeName == "EditControl" else False)
     except Exception:
         return None
 
 
 def focused_elements(limit: int = 80, budget_s: float = 1.2) -> list[Element]:
-    """Visible, named, interactive elements of the foreground window (breadth-first). Call from a thread
+    """Visible, named, interactive elements, with the page document first. Call from a thread
     that initialised COM (World does) or the main thread."""
     import uiautomation as auto
 
@@ -68,30 +133,61 @@ def focused_elements(limit: int = 80, budget_s: float = 1.2) -> list[Element]:
     if root is None:
         return out
     deadline = time.monotonic() + budget_s
-    queue = deque([(root, 0)])
-    while queue and len(out) < limit and time.monotonic() < deadline:
-        c, depth = queue.popleft()
+    chrome = []
+    documents = []
+    queue = deque([(root, 0, False)])
+    chrome_children = deque()
+    discovery_deadline = min(deadline, time.monotonic() + budget_s * 0.4)
+    while queue and time.monotonic() < discovery_deadline and not documents:
+        c, depth, ad = queue.popleft()
         try:
-            children = c.GetChildren() if depth < 12 else []
-        except Exception:
-            children = []
-        for ch in children:
-            try:
-                if ch.IsOffscreen:
-                    continue
-                ctype = ch.ControlTypeName
-                name = (ch.Name or "").strip()
-                r = ch.BoundingRectangle
-                l, t, rr, b = r.left, r.top, r.right, r.bottom
-                if ctype in INTERACTIVE and name and rr - l > 2 and b - t > 2 and rr > 0 and b > 0 \
-                        and l < sw and t < sh:
-                    out.append(Element(len(out) + 1, name[:80], ctype.replace("Control", ""), (l, t, rr, b)))
-                    if len(out) >= limit:
-                        break
-                queue.append((ch, depth + 1))
-            except Exception:
+            if c.IsOffscreen:
                 continue
+            ctype = c.ControlTypeName
+            if ctype == "DocumentControl":
+                documents.append((c, 0, False))
+                continue
+            name = _name(c)
+            ad = ad or bool(_ad_labels(c, name))
+            if len(chrome) < limit:
+                _append_visible(chrome, c, name, ad, sw, sh)
+            if depth < 16:
+                pending = chrome_children if ctype in {"ToolBarControl", "MenuBarControl", "TabControl"} else queue
+                pending.extend((child, depth + 1, ad) for child in c.GetChildren())
+        except Exception:
+            continue
+    page_first = bool(documents)
+    queue.extend(chrome_children)
+    while (documents or queue) and time.monotonic() < deadline:
+        in_page = bool(documents)
+        if len(out) + (0 if in_page else len(chrome)) >= limit:
+            break
+        pending = documents if in_page else queue
+        c, depth, ad = pending.pop() if in_page else pending.popleft()
+        try:
+            if c.IsOffscreen or (page_first and not in_page and c.ControlTypeName == "DocumentControl"):
+                continue
+            name = _name(c)
+            ad = ad or bool(_ad_labels(c, name))
+            _append_visible(out if in_page else chrome, c, name, ad, sw, sh)
+            if depth < 32:
+                children = c.GetChildren()
+                pending.extend((child, depth + 1, ad) for child in (reversed(children) if in_page else children))
+        except Exception:
+            continue
+    out = (out + chrome)[:limit]
+    for i, element in enumerate(out, 1):
+        element.id = i
     return out
+
+
+def _append_visible(out, control, name, ad, sw, sh):
+    ctype = control.ControlTypeName
+    if ctype in INTERACTIVE and name:
+        l, t, r, b = _rect(control)
+        if r - l > 2 and b - t > 2 and r > 0 and b > 0 and l < sw and t < sh:
+            out.append(Element(0, name, ctype.removesuffix("Control"), (l, t, r, b),
+                               control.AutomationId or "", ad=ad))
 
 
 def _class_name(hwnd: int) -> str:

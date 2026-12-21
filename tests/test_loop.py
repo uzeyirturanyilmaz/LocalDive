@@ -90,7 +90,102 @@ def prompt(agent, step):
     return agent.llm.messages[step - 1][1]["content"][-1]["text"]
 
 
-def test_reflection_nudge_instead_of_block():
+@pytest.mark.parametrize("video_visible", [True, False])
+def test_run_75_grounds_click_away_from_google_one_ad(monkeypatch, video_visible):
+    name = "1 A.M Study Session | [lofi hip hop]"
+    video = Element(1, name, "Hyperlink", (300, 500, 800, 570))
+    ad = Element(2, "Google One", "Hyperlink", (350, 300, 800, 430), ad=True,
+                 parent_texts=("Sponsorlu",))
+    world = FakeWorld(elements=[ad, *([video] if video_visible else [])])
+    monkeypatch.setattr(uia, "element_at", lambda x, y: video if (x, y) == video.center else ad)
+    click = act("click", x=264, y=314, text=name)
+    agent, _, calls = make([click, act("done")], world=world, subgoals=())
+    result = agent.run("YouTube'da lofi müzik ara ve en üstteki videoyu aç")
+    assert "(ad)" in prompt(agent, 1)
+    if video_visible:
+        assert [xy for _, xy in calls] == [video.center]
+        assert f'clicked "{name}" (Hyperlink)' in prompt(agent, 2)
+    else:
+        assert not calls and result.steps[0].status == "blocked"
+        assert 'an ad: "Google One" (Hyperlink)' in prompt(agent, 2)
+
+
+@pytest.mark.parametrize("kind", ["click", "type"])
+def test_scrolled_page_reports_unrelated_hit_without_acting(monkeypatch, kind):
+    old = Element(17, "İleti oluştur", "Button", (400, 300, 610, 380))
+    actual = Element(0, "Google AI Plus planına abone olun", "Button", (400, 300, 610, 380))
+    monkeypatch.setattr(uia, "element_at", lambda *_: actual)
+    agent, _, calls = make([act(kind, element=17, target='düğme "İleti oluştur"'), act("fail")],
+                           world=FakeWorld(elements=[old]), subgoals=())
+    result = agent.run("Yeni ileti")
+    assert result.steps[0].status == "blocked" and not calls
+    assert '"Google AI Plus planına abone olun" (Button), not "İleti oluştur"' in prompt(agent, 2)
+
+
+def test_unlabeled_canvas_click_is_allowed(monkeypatch):
+    monkeypatch.setattr(uia, "element_at", lambda *_: Element(0, "", "Pane", (0, 0, 1200, 900)))
+    agent, _, calls = make([act("click", x=264, y=314, text="Sol üst köşe"), act("done")], subgoals=())
+    result = agent.run("Tuvali seç")
+    assert result.ok and calls and "clicked (unlabeled area)" in prompt(agent, 2)
+
+
+def test_actual_subscription_button_requires_confirmation_with_generic_video_claim(monkeypatch):
+    name = "Google AI Plus planına abone olun"
+    monkeypatch.setattr(uia, "element_at", lambda *_: Element(0, name, "Button", (400, 300, 800, 380)))
+    agent, sink, calls = make([act("click", x=264, y=314, target="video")], subgoals=(), confirm=0.01)
+    result = agent.run("En üstteki videoyu aç")
+    assert not calls and result.steps[0].status == "declined"
+    assert [p["label"] for event, p in sink.events if event == "confirm"] == [f"Tıkla: {name}"]
+
+
+def test_verification_failures_block_third_click_even_if_screen_changes(monkeypatch):
+    world = FakeWorld()
+    hit = Element(0, "Ara", "Button", (400, 300, 800, 380))
+    monkeypatch.setattr(uia, "element_at", lambda *_: hit)
+    clicked = []
+
+    def execute(action, xy):
+        clicked.append(xy)
+        world.img = Image.new("RGB", world.img.size, "white" if len(clicked) == 1 else "black")
+
+    click = act("click", x=264, y=314, target="Ara")
+    observation = dict(previous_expectation_met=False)
+    agent, _, _ = make([click, act("click", x=264, y=314, target="Ara", **observation),
+                        act("click", x=264, y=314, target="Ara", **observation), act("fail")],
+                       world=world, execute=execute, subgoals=())
+    result = agent.run("Ara")
+    assert len(clicked) == 2 and result.steps[2].status == "blocked"
+    assert '"Ara" (Button)' in result.steps[2].reason
+
+
+@pytest.mark.parametrize(("value", "address"), [
+    ("https://mail.google.com/mail/u/0/#inbox", True), ("gmail.com\n", True), ("example.org", False),
+])
+def test_address_bar_type_uses_open_url_only_for_browser_chrome(monkeypatch, value, address):
+    world = FakeWorld()
+    world.foreground.process = "chrome.exe"
+    field = Element(17, "Adres ve arama çubuğu", "Edit", (200, 60, 1200, 110), in_document=not address)
+    world.elements = [field]
+    monkeypatch.setattr(uia, "element_at", lambda *_: field)
+    opened = []
+
+    def open_tool(name, args, ctx):
+        opened.append((name, args))
+        return tools.ToolResult(True, "Gmail ön planda")
+
+    monkeypatch.setattr(tools, "run_tool", open_tool)
+    script = [act("type", element=17, text=value)] + ([act("done")] if address else [])
+    agent, sink, calls = make(script, world=world, subgoals=(), confirm=0.01)
+    result = agent.run("Gmail'de taslak oluştur")
+    assert not calls
+    if address:
+        assert opened == [("open_url", {"url": value.strip()})]
+        assert "confirm" not in sink.types() and result.ok
+    else:
+        assert not opened and result.steps[0].status == "declined"
+
+
+def test_reflection_and_block_after_two_unchanged_clicks():
     click = act("click", x=500, y=500, target="Ara")
     script = [click, click, click, act("hotkey", keys=["win"]), act("done"), act("click", x=100, y=100), act("done")]
     agent, sink, calls = make(script)
@@ -99,11 +194,11 @@ def test_reflection_nudge_instead_of_block():
     assert res.ok and res.reason == "Tamamlandı: Tamamlandığı görünüyor"
     assert [messages[0]["content"][-1]["text"].split(". Look")[0] for messages in agent.llm.verifications] == [
         "Task: a", f"Task: {command}"]
-    assert [a.kind for a, _ in calls] == ["click", "click", "click", "hotkey", "click"]
-    assert all(r.status == "executed" for r in res.steps)
+    assert [a.kind for a, _ in calls] == ["click", "click", "hotkey", "click"]
+    assert res.steps[2].status == "blocked"
     assert "REFLECT" not in prompt(agent, 2)
     assert "REFLECT\nYour last actions did not achieve their expectation:" in prompt(agent, 3)
-    assert ("step 1: click at (500,500) on 'Ara' | expected: Menu appears | result: no visible change"
+    assert ("step 1: clicked (unlabeled area) | expected: Menu appears | result: no visible change"
             " | model saw: Same screen") in prompt(agent, 3)
     assert "REFLECT" not in prompt(agent, 5)
     assert calls[0][1] == (960, 540)
@@ -354,7 +449,7 @@ def test_close_hit_at_mapped_screen_point_requires_confirmation(monkeypatch, mod
         return Element(0, "Kapat", "Button", (1880, 0, 1920, 40), window=world.foreground)
 
     monkeypatch.setattr(uia, "element_at", hit)
-    agent, sink, calls = make([act("click", x=model_x, y=19, target="Ara"), act("fail")],
+    agent, sink, calls = make([act("click", x=model_x, y=19, target="düğme"), act("fail")],
                               world=world, confirm=0.01, subgoals=())
     result = agent.run("ara")
     assert points == [(screen_x, 21)] and not calls

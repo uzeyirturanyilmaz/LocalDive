@@ -7,7 +7,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable
-from urllib.parse import quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from localdive.agent import executor, policy, uia
 from localdive.agent.types import Action
@@ -42,7 +42,7 @@ def _spec(tool_name, description, required=(), **properties):
 
 _STRING = {"type": "string"}
 TOOL_SPECS: list[dict] = [
-    _spec("open_app", "Open an installed app or focus its existing window.", ("name",),
+    _spec("open_app", "Open or focus an installed app, or open a known web service in the browser.", ("name",),
           name=_STRING, new={"type": "boolean", "default": False}),
     _spec("focus_window", "Focus an open window by title.", ("title",), title=_STRING),
     _spec("open_url", "Open an HTTP or HTTPS site.", ("url",), url=_STRING),
@@ -66,6 +66,18 @@ _MODIFIER_ORDER = {"ctrl": 0, "alt": 1, "shift": 2, "win": 3}
 STOPPED = "Kullanıcı durdurdu"
 DECLINED_MESSAGE = "Onay verilmedi."
 FOCUS_FAILED = "Pencere öne getirilemedi."
+BROWSER_PROCESSES = policy.BROWSER_PROCESSES
+WEB_SERVICES = {
+    "gmail": "https://mail.google.com/",
+    "google": "https://www.google.com/",
+    "youtube": "https://www.youtube.com/",
+    "google drive": "https://drive.google.com/",
+    "google docs": "https://docs.google.com/",
+    "outlook": "https://outlook.live.com/",
+}
+ADDRESS_NAME = re.compile(r"(?:address(?: and search)? bar|adres(?: ve arama)? cubugu|address|adres|omnibox|"
+                          r"search or enter address|search with .+ or enter address)")
+BARE_DOMAIN = re.compile(r"(?:[\w-]+\.)+[^\W\d_]{2,63}(?::\d+)?/?", re.UNICODE)
 
 
 def tool_label(name: str, args: dict) -> str:
@@ -112,6 +124,38 @@ def _http_url(value: str) -> str:
                        quote(url.query, safe=safe + "?"), quote(url.fragment, safe=safe + "?")))
 
 
+def address_navigation(text, foreground, hit=None, *, use_focus=False) -> str | None:
+    value = text.strip()
+    if not (re.match(r"https?://", value, re.I) or BARE_DOMAIN.fullmatch(value)):
+        return None
+    if not foreground or foreground.process.casefold() not in BROWSER_PROCESSES:
+        return None
+    if hit is None and use_focus:
+        try:
+            with keyboard.focused_control() as (control, _):
+                if control is not None:
+                    hit = uia.Element(0, control.Name or "", control.ControlTypeName, (0, 0, 0, 0),
+                                      control.AutomationId or "", in_document=uia.in_document(control))
+        except Exception:
+            return None
+    if hit and not hit.in_document and hit.control_type.removesuffix("Control") == "Edit":
+        if ADDRESS_NAME.fullmatch(apps.normalize(hit.name)) or hit.automation_id.casefold() in {
+                "address and search bar", "urlbar-input", "omnibox"}:
+            return value
+    return None
+
+
+def _url_confirmation(url, said):
+    parts = urlsplit(url)
+    params = parse_qsl(parts.query) + parse_qsl(parts.fragment.partition("?")[2])
+    sensitive = re.search(r"login|log-in|signin|sign-in|oauth|account|compose|draft",
+                          f"{parts.hostname}{parts.path}#{parts.fragment.split('?')[0]}", re.I)
+    if sensitive or any(key.casefold() in {"to", "cc", "bcc", "subject", "body", "compose", "draft",
+                                          "email", "password", "login_hint"} for key, _ in params):
+        return any(value and not policy.text_was_said(value, said) for _, value in params)
+    return False
+
+
 def _validated(name: str, args: dict) -> dict:
     schema = _SCHEMAS.get(name)
     if schema is None:
@@ -154,9 +198,6 @@ def _windows(ctx):
     if ctx.world is None or isinstance(ctx.world, World):
         return list_windows()
     return ctx.world.snapshot().windows
-
-
-BROWSER_PROCESSES = ("chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe")
 
 
 def _bring_forward(ctx, processes, timeout_s: float = 2.5) -> bool:
@@ -209,7 +250,11 @@ def _title_match(title):
 
 
 def _open_app(args, ctx):
-    app = apps.resolve_app(args["name"].strip())
+    name = args["name"].strip()
+    app = apps.resolve_app(name)
+    site = WEB_SERVICES.get(apps.normalize(name))
+    if site and (app is None or set(app.processes).intersection(BROWSER_PROCESSES)):
+        return _open_web(site, ctx)
     if app is None:
         return ToolResult(False, f"Uygulama bulunamadı: {args['name']}")
     existing = [w for w in _windows(ctx) if app.matches(w)]
@@ -221,6 +266,58 @@ def _open_app(args, ctx):
     app.launch()
     old = {w.hwnd for w in existing}
     return _wait(ctx, lambda w: w.hwnd not in old and app.matches(w), 8, focus=True)
+
+
+def _page_title_matches(title, url):
+    host = urlsplit(url).hostname or ""
+    site = host.removeprefix("www.").split(".")[0]
+    if host == "mail.google.com":
+        site = "gmail"
+    elif host == "accounts.google.com":
+        site = "google accounts"
+    elif host in {"drive.google.com", "docs.google.com"}:
+        site = "google " + site
+    # The browser suffix is not evidence that a Google page is open.
+    page = re.split(r"\s+[-—]\s+(?:google chrome|microsoft edge|mozilla firefox|brave|opera|vivaldi)\b",
+                    apps.normalize(title), maxsplit=1)[0]
+    return bool(site and re.search(r"(?<!\w)" + re.escape(site) + r"(?!\w)", page))
+
+
+def _open_web(url, ctx):
+    spotify = url.startswith("spotify:")
+    if spotify:
+        os.startfile(url)
+        focused = _bring_forward(ctx, ("spotify.exe",))
+        if ctx._stopped():
+            return ToolResult(False, STOPPED)
+        message = "Web adresi açıldı." if focused else "Adres açma isteği iletildi. " + FOCUS_FAILED
+        return ToolResult(True, message, {"url": url, "focused": focused})
+
+    before = {w.hwnd: w.title for w in _windows(ctx) if w.process.casefold() in BROWSER_PROCESSES}
+    os.startfile(url)
+    end = time.monotonic() + 6
+    attempted = set()
+    front = None
+    while not ctx._stopped():
+        browsers = [w for w in _windows(ctx) if w.process.casefold() in BROWSER_PROCESSES]
+        front = next((w for w in browsers if w.focused), None)
+        ready = [w for w in browsers if w.title and not re.match(
+            r"^(?:new tab|yeni sekme|loading|yükleniyor)(?:\s*[-.…]|$)", w.title, re.I) and (
+            before.get(w.hwnd) != w.title or _page_title_matches(w.title, url))]
+        if front in ready:
+            return ToolResult(True, f"Sayfa ön planda: {front.title}", {"url": url, "focused": True})
+        candidate = next((w for w in ready if w.hwnd not in attempted), None)
+        if candidate:
+            attempted.add(candidate.hwnd)
+            apps.focus(candidate)
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.1, remaining))
+    if ctx._stopped():
+        return ToolResult(False, STOPPED)
+    detail = f"Tarayıcı başlığı değişmedi: {front.title}" if front else FOCUS_FAILED
+    return ToolResult(False, "Adres açma isteği iletildi. " + detail, {"url": url, "focused": bool(front)})
 
 
 def _focus_window(args, ctx):
@@ -246,15 +343,15 @@ def _press_verdict(action, pctx):
         # Keyboard activation can invoke the same risky buttons as a click.
         try:
             with keyboard.focused_control() as (control, _):
-                if control and control.ControlTypeName in ("ButtonControl", "MenuItemControl", "HyperlinkControl"):
+                if control and control.ControlTypeName in uia.ACTIONABLE - {"EditControl"}:
                     hit = uia.Element(0, control.Name or "", control.ControlTypeName, (0, 0, 0, 0),
                                       control.AutomationId or "", pctx.foreground)
                     pctx.hit = hit
         except Exception:
             pass
-        target = pctx.hit.name if pctx.hit else ""
+        target = ""
         if pctx.foreground_is_dialog and "enter" in keys:
-            target = target if policy.RISKY.search(target) else "Tamam"
+            target = "Tamam"
         return policy.check(Action("click", element=0, target=target), pctx)
     if keys in ({"ctrl", "w"}, {"ctrl", "shift", "w"}, {"ctrl", "f4"}):
         title = pctx.foreground.title if pctx.foreground else "Etkin pencere"
@@ -267,6 +364,15 @@ def run_tool(name: str, args: dict, ctx: ToolContext) -> ToolResult:
         args = _validated(name, args)
         if ctx._stopped():
             return ToolResult(False, STOPPED)
+        if name == "type_text":
+            foreground = next((w for w in _windows(ctx) if w.focused), None)
+            url = address_navigation(args["text"], foreground, use_focus=True)
+            if url:
+                name, args = "open_url", {"url": url}
+        if name == "open_url":
+            url = _http_url(args["url"])
+            if _url_confirmation(url, ctx.said_text) and not ctx.confirm("text", tool_label(name, args)):
+                return ToolResult(False, STOPPED if ctx._stopped() else DECLINED_MESSAGE)
 
         def check():
             input_tool = name in ("type_text", "press")
@@ -306,13 +412,7 @@ def run_tool(name: str, args: dict, ctx: ToolContext) -> ToolResult:
         if name == "wait_for_window":
             return _wait(ctx, _title_match(args["title_contains"]), args["timeout_s"])
         if name in ("open_url", "web_search"):
-            url = _http_url(args["url"]) if name == "open_url" else search_url(args["query"], args["site"])
-            os.startfile(url)
-            focused = _bring_forward(ctx, ("spotify.exe",) if url.startswith("spotify:") else BROWSER_PROCESSES)
-            if ctx._stopped():
-                return ToolResult(False, STOPPED)
-            message = "Web adresi açıldı." if focused else "Adres açma isteği iletildi. " + FOCUS_FAILED
-            return ToolResult(True, message, {"url": url, "focused": focused})
+            return _open_web(url if name == "open_url" else search_url(args["query"], args["site"]), ctx)
         if name == "media":
             keyboard.media(args["action"])
         elif name == "press":

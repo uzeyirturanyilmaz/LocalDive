@@ -6,10 +6,12 @@ import io
 import itertools
 import json
 import os
+import re
 import threading
 import time
 from collections import deque
 from dataclasses import replace
+from difflib import SequenceMatcher
 from typing import Callable, Protocol
 
 from PIL import Image
@@ -89,13 +91,77 @@ def _resolve_target(el, action, profile, size) -> tuple[int, int]:
     """The model often names a wrong element id next to correct coordinates (Gmail: element 22 = a
     Chrome tab, with x,y on the Compose button; seven clicks went to the tab). When the coordinates
     point outside the named element, trust the coordinates."""
-    if action.x and action.y and 0 <= action.x <= 1000 and 0 <= action.y <= 1000:
+    if (action.x or action.y) and action.x is not None and action.y is not None \
+            and 0 <= action.x <= 1000 and 0 <= action.y <= 1000:
         px, py = actions.map_point(action.x, action.y, profile, SENT, size)
         left, top, right, bottom = el.rect
         margin = 12
         if not (left - margin <= px <= right + margin and top - margin <= py <= bottom + margin):
             return min(px, size[0] - 1), min(py, size[1] - 1)
     return el.center
+
+
+_GENERIC = set(("button buttons link hyperlink video dugme dugmesi buton butonu sonuc result element oge "
+                "tab sekme icon ikon simge click tikla the on at a").split())
+_QUOTED = re.compile(r'"([^"]+)"|“([^”]+)”|(?<!\w)\x27([^\x27]+)\x27')
+
+
+def _label_words(name):
+    return [w for w in re.findall(r"[^\W_]+", tools.apps.normalize(name))
+            if w not in _GENERIC and not (w.isdigit() and len(w) < 3)]
+
+
+def _claim(action):
+    values = (action.target, action.text) if action.kind in actions.POINTER else (action.target,)
+    for value in values:
+        match = _QUOTED.search(value)
+        label = next((s for s in match.groups() if s), value) if match else value
+        label = re.sub(r"\b(?:element|öğe)\s*#?\d+\b", "", label, flags=re.I)
+        if _label_words(label):
+            return label.strip()
+    return ""
+
+
+def _name_score(claim, name):
+    a, b = _label_words(claim), _label_words(name)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    common = set(a) & set(b)
+    coverage = len(common) / max(len(set(a)), len(set(b)))
+    if len(common) >= 2 and (" ".join(a) in " ".join(b) or " ".join(b) in " ".join(a)):
+        coverage = max(coverage, 0.86)
+    return max(coverage, SequenceMatcher(None, " ".join(a), " ".join(b)).ratio())
+
+
+def _hit_label(hit):
+    return f'"{hit.name}" ({hit.control_type})' if hit and hit.name else "(unlabeled area)"
+
+
+def _ground(action, point, hit, elements, size, said):
+    claim = _claim(action)
+    ad_allowed = bool(hit and hit.ad and hit.name and policy.text_was_said(hit.name, said))
+    unwanted_ad = bool(hit and hit.ad and not ad_allowed)
+    if not unwanted_ad and (not claim or not hit or not hit.name or _name_score(claim, hit.name) >= 0.8):
+        return point, hit, ""
+    ranked = sorted(((_name_score(claim, e.name), e.id, e) for e in elements
+                     if not e.ad and 0 <= e.center[0] < size[0] and 0 <= e.center[1] < size[1]), reverse=True)
+    if ranked and ranked[0][0] >= 0.8 and (len(ranked) == 1 or ranked[0][0] - ranked[1][0] >= 0.08):
+        candidate = ranked[0][2]
+        current = uia.element_at(*candidate.center)
+        if current and not current.ad and current.name and _name_score(claim, current.name) >= 0.8:
+            return candidate.center, current, ""
+    if unwanted_ad:
+        return point, hit, f"At that point there is an ad: {_hit_label(hit)}. Pick an element id from the list."
+    if not set(_label_words(claim)).intersection(_label_words(hit.name)):
+        return point, hit, (f'At that point there is {_hit_label(hit)}, not "{claim}". '
+                            "It may have scrolled or be another page. Pick an element id from the list.")
+    return point, hit, ""
+
+
+def _hit_identity(hit):
+    return (hit.name, hit.control_type, hit.automation_id, hit.ad) if hit else None
 
 
 class _Stopped(Exception):
@@ -208,7 +274,7 @@ class Agent:
             f"{' (minimized)' if w.minimized else ''}{' (maximized)' if w.maximized else ''}"
             f"{' <- focused' if w.focused else ''}" for i, w in enumerate(snap.windows[:12]))
         els = "\n".join(
-            f"  [{e.id}] {e.control_type} '{e.name}' center "
+            f"  [{e.id}] {e.control_type} '{e.name}'{' (ad)' if e.ad else ''} center "
             f"({round(e.center[0] * 1000 / size[0])},{round(e.center[1] * 1000 / size[1])})" for e in snap.elements)
         return (f"Foreground window: {foreground}\n"
                 f"Open windows in NOW (top first, coordinates 0-1000):\n{wins or '  (none)'}\n"
@@ -340,8 +406,7 @@ class Agent:
                 return result["complete"], evidence.strip()
         return False, "Geçerli doğrulama kanıtı alınamadı."
 
-    def _policy_context(self, said, last_typed, goal, point, typing_click=False) -> policy.PolicyContext:
-        hit = uia.element_at(*point) if point is not None else None
+    def _policy_context(self, said, last_typed, goal, point, typing_click=False, *, hit=None) -> policy.PolicyContext:
         snap = self.world.snapshot()
         window_at = getattr(self.world, "window_at", snap.window_at)
         return policy.PolicyContext(
@@ -353,9 +418,12 @@ class Agent:
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
-    def _describe(a: Action) -> str:
+    def _describe(a: Action, hit=None, targeted=False) -> str:
+        if a.kind in actions.POINTER:
+            verb = {"click": "clicked", "double_click": "double-clicked", "right_click": "right-clicked"}[a.kind]
+            return f"{verb} {_hit_label(hit)}"
         if a.kind == "type":
-            return f"typed '{a.text.strip()}'"
+            return (f"clicked {_hit_label(hit)} and " if targeted else "") + f"typed '{a.text.strip()}'"
         if a.kind == "hotkey":
             return "pressed " + "+".join(a.keys)
         return f"{a.kind}" + (f" element {a.element}" if a.element else (f" at ({a.x},{a.y})" if a.x is not None else ""))
@@ -377,7 +445,7 @@ class Agent:
         self.events.emit("step", index=index, label=label, target=None)
 
         def confirm(kind, label):
-            return self._ask(kind, label, args.get("text") if kind == "text" else None)
+            return self._ask(kind, label, args.get("text", args.get("url")) if kind == "text" else None)
 
         ctx = tools.ToolContext(said, self.world, confirm)
         ctx._stopped = self._stop.is_set
@@ -385,6 +453,8 @@ class Agent:
         ctx._is_dialog = self.is_dialog
         ctx._subgoal = goal
         result = tools.run_tool(name, args, ctx)
+        if result.ok and result.data.get("url") and result.data.get("focused"):
+            self._settle(True, None)
         return tools.ToolResult(False, STOPPED) if self._stop.is_set() else result
 
     def run_tools(self, tool_calls: list[dict], said_text: str) -> RunResult:
@@ -451,6 +521,8 @@ class Agent:
         sg, history = 0, deque(maxlen=10)
         prev_frame, prev_image, pending = None, None, None
         missed: dict[int, str] = {}
+        click_keys: dict[int, tuple] = {}
+        failed_clicks: set[int] = set()
         policy_blocks = 0
         stuck = 0  # blocked/declined steps in a row, any reason
         verify_fails = 0
@@ -483,6 +555,8 @@ class Agent:
             img = snap.frame.resize(SENT, Image.Resampling.LANCZOS) if snap.frame.size != SENT else snap.frame
             now_image = self._image_url(img, self.settings.role)
             missed.pop(index - 9, None)
+            click_keys.pop(index - 9, None)
+            failed_clicks.discard(index - 9)
             if pending is not None:
                 previous = records[-1]
                 previous.screen_changed = screen.changed(prev_frame, snap.frame)
@@ -541,8 +615,11 @@ class Agent:
                     missed[previous.index] = line
                 else:
                     missed.pop(previous.index, None)
+                if met is False:
+                    failed_clicks.add(previous.index)
                 pending = None
             status, why, screen_xy = "executed", "", None
+            hit, click_key = None, None
             policy_block = False
 
             def rec(st="executed"):
@@ -564,6 +641,8 @@ class Agent:
                 if self._stop.is_set():
                     return False, STOPPED
                 if not complete:
+                    if click_keys:
+                        failed_clicks.add(max(click_keys))
                     verify_fails += 1
                     if verify_fails >= 2 and not intermediate:
                         # The 8B check often misreads the screen ("Brave is not open" with Brave in front);
@@ -619,8 +698,8 @@ class Agent:
                 if result.ok:
                     prev_frame, prev_image = snap.frame, now_image
                     pending = f"step {index}: {why} | expected: {expectation}"
-                    if name != "wait_for_window":
-                        self._settle(name in ("open_url", "web_search"), None)
+                    if name != "wait_for_window" and not result.data.get("url"):
+                        self._settle(False, None)
                     if result.data.get("focused", True):
                         self._note_task_window()
                 else:
@@ -632,8 +711,8 @@ class Agent:
                         history.append("Aynı açma veya odaklama işlemini tekrarlama. Başka bir adım seç.")
                 continue
             else:
-                typing_click = action.kind == "type" and not action.text.strip() and bool(
-                    action.element is not None or (action.x and action.y))
+                targeted = action.element is not None or bool(action.x or action.y)
+                typing_click = action.kind == "type" and not action.text.strip() and targeted
                 if typing_click:
                     action.kind = "click"
                 # resolve the target against THIS step's snapshot
@@ -651,38 +730,92 @@ class Agent:
                                 screen_xy = (x, y)
                             else:
                                 status, why = "blocked", "Öğe yakalanan ekranın dışında."
-                    elif (action.x is not None and action.y is not None and 0 <= action.x <= 1000
-                          and 0 <= action.y <= 1000 and (action.kind in actions.POINTER or (action.x and action.y))):
-                        x, y = actions.map_point(action.x, action.y, profile, SENT, size)
-                        screen_xy = min(x, size[0] - 1), min(y, size[1] - 1)
+                    elif action.kind in actions.POINTER or targeted:
+                        if (action.x is not None and action.y is not None
+                                and 0 <= action.x <= 1000 and 0 <= action.y <= 1000):
+                            x, y = actions.map_point(action.x, action.y, profile, SENT, size)
+                            screen_xy = min(x, size[0] - 1), min(y, size[1] - 1)
+                        else:
+                            status, why = "blocked", "coordinates out of range"
+                            policy_block = True
+                if status != "blocked" and not self._restore_window(seen):
+                    status, why = "blocked", f"{seen.title} öne getirilemedi. Ekran değiştiği için eylem uygulanmadı."
                 if status != "blocked":
                     goal = subgoals[sg] if subgoals else command
-                    ctx = self._policy_context(said, last_typed, goal, screen_xy, typing_click)
+                    if screen_xy is not None:
+                        screen_xy, hit, why = _ground(action, screen_xy, uia.element_at(*screen_xy),
+                                                     self.world.snapshot().elements, size, said)
+                    ctx = self._policy_context(said, last_typed, goal, screen_xy, typing_click, hit=hit)
+                    if action.kind in actions.POINTER and screen_xy is not None:
+                        click_key = (action.kind, ctx.foreground.hwnd if ctx.foreground else None,
+                                     tuple(round(p / 20) for p in screen_xy), _hit_identity(hit))
+                    repeated_no_effect = 0
+                    for record in reversed(records[-8:]):
+                        if click_key is None or click_keys.get(record.index) != click_key:
+                            continue
+                        if record.screen_changed is not False and record.index not in failed_clicks:
+                            break
+                        repeated_no_effect += 1
+                    if repeated_no_effect >= 2:
+                        why = (f"Two clicks on {_hit_label(hit)} had no verified effect. "
+                               "Pick a different element or action.")
+                    url = (tools.address_navigation(action.text, ctx.foreground, hit, use_focus=screen_xy is None)
+                           if action.kind == "type" and not why else None)
+                    if url:
+                        result = self._run_tool(index, "open_url", {"url": url}, said, goal)
+                        why = result.message
+                        rec("executed" if result.ok else "failed")
+                        if self._stop.is_set():
+                            return False, STOPPED
+                        if why == tools.DECLINED_MESSAGE:
+                            return False, DECLINED
+                        if result.ok:
+                            policy_blocks = stuck = 0
+                            prev_frame, prev_image = snap.frame, now_image
+                            pending = f"step {index}: {why} | expected: {expectation}"
+                            self._note_task_window()
+                        else:
+                            history.append(f"step {index}: navigation failed: {why}")
+                            stuck += 1
+                            if stuck >= STUCK_LIMIT:
+                                return False, STUCK
+                        continue
                     verdict = policy.check(action, ctx)
-                    if verdict.kind == "block":
+                    if why:
+                        status = "blocked"
+                    elif verdict.kind == "block":
                         status, why = "blocked", verdict.reason
                         policy_block = True
                     elif action.kind != "wait" and self._dead_loop(action, records[-7:]):
                         status, why = "blocked", REPEATED
                     elif verdict.kind in ("confirm", "confirm_text"):
                         if verdict.kind == "confirm":
-                            label = verdict.reason if verdict.reason.startswith(policy.CLOSE_LABEL) else self._label(action)
+                            label = verdict.reason if verdict.reason.startswith(policy.CLOSE_LABEL) else (
+                                f"Tıkla: {hit.name}" if hit and hit.name else self._label(action))
                             okc = self._ask("action", label, None)
+                            if (okc and action.kind == "type" and not verdict.reason.startswith(policy.CLOSE_LABEL)
+                                    and not policy.text_was_said(action.text, said)):
+                                okc = self._ask("text", self._label(action), action.text)
                         else:
                             okc = self._ask("text", self._label(action), action.text)
                         if self._stop.is_set():
                             return False, STOPPED
                         if okc:
                             status = "confirmed"
-                            current = self._policy_context(said, last_typed, goal, screen_xy, typing_click)
+                            current_hit = uia.element_at(*screen_xy) if screen_xy is not None else None
+                            current = self._policy_context(said, last_typed, goal, screen_xy, typing_click,
+                                                           hit=current_hit)
                             refreshed = policy.check(action, current)
                             before = (ctx.hit.window if ctx.hit else None) or ctx.point_window
                             after = (current.hit.window if current.hit else None) or current.point_window
                             if refreshed.kind == "block":
                                 status, why = "blocked", refreshed.reason
                                 policy_block = True
-                            elif refreshed != verdict or ((before.hwnd if before else None)
-                                                          != (after.hwnd if after else None)):
+                            elif (refreshed != verdict or _hit_identity(hit) != _hit_identity(current_hit)
+                                  or (ctx.foreground.hwnd if ctx.foreground else None)
+                                  != (current.foreground.hwnd if current.foreground else None)
+                                  or ((before.hwnd if before else None)
+                                      != (after.hwnd if after else None))):
                                 status, why = "blocked", "Onay sırasında hedef değişti."
                             elif action.kind == "type" and verdict.reason.startswith(policy.CLOSE_LABEL):
                                 # Closing can focus a different window. Leave typing to the next step.
@@ -707,8 +840,9 @@ class Agent:
 
             if self._stop.is_set():
                 return False, STOPPED
-            if not self._restore_window(seen):
-                why = f"{seen.title} öne getirilemedi. Ekran değiştiği için eylem uygulanmadı."
+            current_front = self.world.snapshot().foreground
+            if ((current_front.hwnd if current_front else None) != (ctx.foreground.hwnd if ctx.foreground else None)):
+                why = "Eylemden önce ön plandaki pencere değişti."
                 rec("blocked")
                 history.append(why)
                 stuck += 1
@@ -725,7 +859,8 @@ class Agent:
                     return False, STOPPED
                 refreshed = policy.check(action, self._policy_context(said, last_typed, goal, None))
                 if refreshed.kind == "block":
-                    why = refreshed.reason
+                    why = ((f"clicked {_hit_label(hit)}. Typing blocked. " if screen_xy is not None else "")
+                           + refreshed.reason)
                     rec("blocked")
                     history.append(f"step {index}: blocked: {why}")
                     policy_blocks += 1
@@ -737,9 +872,14 @@ class Agent:
             else:
                 self.execute(action, screen_xy)
             policy_blocks = stuck = 0
+            if click_key is not None:
+                click_keys[index] = click_key
+            description = self._describe(action, hit, screen_xy is not None)
+            if action.kind in actions.POINTER or (action.kind == "type" and screen_xy is not None):
+                why = description
             rec(status)
             prev_frame, prev_image = snap.frame, now_image
-            pending = f"step {index}: {self._describe(action)} on '{action.target}' | expected: {expectation}"
+            pending = f"step {index}: {description} | expected: {expectation}"
             enter = action.kind == "hotkey" and "enter" in action.keys or (
                 action.kind == "type" and executor.should_press_enter(action))
             self._settle(enter, screen_xy)

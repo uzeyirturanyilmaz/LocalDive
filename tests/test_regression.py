@@ -98,13 +98,13 @@ def test_notepad_preparation_creates_unique_empty_file_and_checks_foreground(mon
     from pathlib import Path
 
     launched = []
-    monkeypatch.setattr(regression.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(regression, "ROOT", tmp_path)
     monkeypatch.setattr(regression.subprocess, "Popen", launched.append)
     personal = SimpleNamespace(hwnd=1, title="Kişisel.txt - Not Defteri", process="Notepad.exe", focused=True)
     monkeypatch.setattr(world, "list_windows", lambda: [personal])
     assert regression._prepare_notepad(timeout=0) is None
     old_path = Path(launched[0][1])
-    assert old_path.parent == tmp_path and old_path.name.startswith("localdive_test_")
+    assert old_path.parent == tmp_path / ".cloudex-tmp" and old_path.name.startswith("localdive_test_")
     assert launched[0][0] == "notepad.exe" and old_path.read_bytes() == b""
 
     def foreground():
@@ -114,6 +114,27 @@ def test_notepad_preparation_creates_unique_empty_file_and_checks_foreground(mon
     monkeypatch.setattr(world, "list_windows", foreground)
     name, hwnd = regression._prepare_notepad(timeout=0)
     assert name != old_path.name and hwnd == 2
+
+
+def test_notepad_preparation_focuses_only_the_new_document(monkeypatch, tmp_path):
+    from pathlib import Path
+    from localdive.tools import apps
+
+    personal = SimpleNamespace(hwnd=1, title="Kişisel.txt", process="notepad.exe", focused=True)
+    new = SimpleNamespace(hwnd=2, title="", process="notepad.exe", focused=False)
+    monkeypatch.setattr(regression, "ROOT", tmp_path)
+    monkeypatch.setattr(regression.subprocess, "Popen", lambda args: setattr(new, "title", Path(args[1]).name))
+    monkeypatch.setattr(world, "list_windows", lambda: [personal, new])
+    focused = []
+
+    def focus(window):
+        focused.append(window.hwnd)
+        personal.focused, new.focused = False, True
+        return True
+
+    monkeypatch.setattr(apps, "focus", focus)
+    assert regression._prepare_notepad(timeout=0) == (new.title, new.hwnd)
+    assert focused == [new.hwnd]
 
 
 def test_notepad_verification_ignores_other_tabs_and_ui_labels():

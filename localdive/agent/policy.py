@@ -12,8 +12,17 @@ if TYPE_CHECKING:
     from .uia import Element
     from .world import WindowInfo
 
-RISKY = re.compile(r"\b(gönder\w*|send|sil|delete|discard|çöp|trash|satın|buy|öde|pay|paylaş\w*|post|onayla|confirm|"
+RISKY = re.compile(r"\b(gönder\w*|send|sil|delete|discard|çöp|trash|satın\s+al\w*|buy|öde\w*|pay|"
+                   r"paylaş\w*|post|onayla|confirm|abone\s+ol\w*|üye\s+ol\w*|subscribe|"
+                   r"ücretsiz\s+dene\w*|free\s+trial|upgrade|yükselt\w*|checkout|"
+                   r"sipariş\s+ver\w*|place\s+order|purchase|"
                    r"hesap\s+oluştur\w*|create\s+(?:an\s+)?account|sign\s*up|kaydol\w*|kayıt\s+ol\w*)\b", re.I)
+ACCEPT = re.compile(r"\b(?:kabul\s+et\w*|accept|agree)\b", re.I)
+PAYMENT = re.compile(r"\b(?:öde\w*|payment|checkout|billing|purchase|subscription|abonelik\w*|abone\s+ol\w*|"
+                     r"satın\s+al\w*|sipariş\w*)\b", re.I)
+CHANNEL_SUBSCRIBE = re.compile(r"^(?:abone\s+ol|subscribe)$", re.I)
+SUBSCRIBE_REQUEST = re.compile(r"\b(?:abone\s+ol(?:un|alım|mak)?|subscribe)\b", re.I)
+INFORMATIONAL_TITLE = re.compile(r"^(?:how\s+to\b|how\s+do\b|.*\bnasıl\b)", re.I)
 OK_BUTTON = re.compile(r"^\s*(ok|tamam)\s*$", re.I)
 OK_WORD = re.compile(r"(?<!\w)(ok|tamam|evet|yes)(?!\w)", re.I)
 DIALOGISH = re.compile(r"(error|hata|dialog|uyar[ıi]|warning|message ?box|ileti kutusu)", re.I)
@@ -31,6 +40,8 @@ APPS = {
     "spotify": "spotify.exe", "word": "winword.exe", "excel": "excel.exe",
     "explorer": "explorer.exe", "dosya gezgini": "explorer.exe",
 }
+BROWSER_PROCESSES = ("chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe")
+WEB_APPS = {"google", "youtube", "gmail"}
 APP_NAMES = re.compile(r"\b(not defteri(?:ne|ni|nde|nden|nin)?|dosya gezgini(?:ne|ni|nde|nden|nin)?|"
                        r"notepad|chrome|google|youtube|gmail|spotify|word|excel|explorer)\b")
 KNOWN_PROCESSES = set(APPS.values()) | {"claude.exe", "localdive.exe"}
@@ -108,7 +119,8 @@ def _wrong_app(action: Action, ctx: PolicyContext) -> str | None:
         if window:
             process = window.process.casefold()
             localdive = window.title.casefold() in ("localdive", "localdive tepsi")
-            if localdive or (process in KNOWN_PROCESSES and process != APPS[app]):
+            expected = BROWSER_PROCESSES if app in WEB_APPS else (APPS[app],)
+            if localdive or (process in KNOWN_PROCESSES and process not in expected):
                 return (f"Ön plandaki pencere '{window.title}' ({window.process}); "
                         f"'{app}' değil. Önce doğru pencereyi aç.")
     return None
@@ -133,11 +145,27 @@ def check(action: Action, ctx: PolicyContext) -> Verdict:
         close = _close_window(ctx)
         if close is not None:
             return Verdict("confirm", CLOSE_LABEL + close)
-        if RISKY.search(target):
-            return Verdict("confirm", target)
+        hit = ctx.hit
+        actual = hit.name if hit else ""
+        control_type = hit.control_type.removesuffix("Control") if hit else ""
+        short_link = (control_type == "Hyperlink" and len(_norm(actual)) <= 6
+                      and not INFORMATIONAL_TITLE.search(actual))
+        page = ctx.foreground.title if ctx.foreground else ""
+        payment = PAYMENT.search(" ".join((page, *(hit.parent_texts if hit else ()))))
+        channel_subscribe = (CHANNEL_SUBSCRIBE.fullmatch(actual) and re.search(r"\byoutube\b", page, re.I)
+                             and SUBSCRIBE_REQUEST.search(ctx.said_text))
+        risky_name = RISKY.search(actual) or (payment and ACCEPT.search(actual))
+        # Hyperlink titles can describe risky actions without performing them.
+        title_only = control_type == "Hyperlink" and not short_link and _norm(target) == _norm(actual)
+        risky_target = not title_only and (RISKY.search(target) or (payment and ACCEPT.search(target)))
+        if not channel_subscribe and (risky_target or (
+                risky_name and (short_link or control_type in {"Button", "SplitButton", "MenuItem"}))):
+            return Verdict("confirm", actual or target)
         # Live run: the model wrote "Tamam button on the error message", which the exact-match regex missed.
-        if kind in POINTER and OK_WORD.search(target) and (ctx.foreground_is_dialog or DIALOGISH.search(target)):
-            return Verdict("confirm", target)
+        if (kind in POINTER or hit) and (
+                (OK_WORD.search(target) and (ctx.foreground_is_dialog or DIALOGISH.search(target)))
+                or (ctx.foreground_is_dialog and OK_BUTTON.fullmatch(actual))):
+            return Verdict("confirm", actual or target)
     if kind == "type" and not text_was_said(action.text, ctx.said_text):
         return Verdict("confirm_text", action.text)
     return Verdict("allow")

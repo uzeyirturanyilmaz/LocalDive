@@ -60,6 +60,37 @@ def test_policy_hotkeys():
 CHROME = WindowInfo(1, "Chrome", "chrome.exe", (0, 0, 1920, 1040), 0, False, True, True)
 
 
+@pytest.mark.parametrize("name", [
+    "Google AI Plus planına abone olun", "Üye olun", "Satın alın", "Ücretsiz deneyin",
+    "Ödemeyi tamamla", "Yükseltin", "Sipariş verin", "Place order", "Purchase", "Free trial",
+])
+def test_actual_risky_buttons_include_turkish_suffixes(name):
+    hit = Element(0, name, "SplitButton", (20, 100, 120, 130))
+    verdict = check(Action("click", x=500, y=500, target="video"), PolicyContext(hit=hit))
+    assert (verdict.kind, verdict.reason) == ("confirm", name)
+
+
+@pytest.mark.parametrize("name", [
+    "How to delete files", "Five tips you can use to delete files",
+    "Newspaper", "Replay", "Sepete ekle", "Add to cart",
+])
+def test_informational_links_and_word_boundaries(name):
+    hit = Element(0, name, "Hyperlink", (20, 100, 120, 130))
+    assert check(Action("click", x=500, y=500, target=name), PolicyContext(hit=hit)).kind == "allow"
+
+
+def test_accept_on_checkout_and_explicit_channel_subscription():
+    click = Action("click", x=500, y=500, target="düğme")
+    hit = Element(0, "Kabul et", "Button", (20, 100, 120, 130), parent_texts=("Ödeme bilgileri",))
+    assert check(click, PolicyContext(hit=hit)).kind == "confirm"
+    hit.parent_texts = ()
+    assert check(click, PolicyContext(hit=hit)).kind == "allow"
+    youtube = WindowInfo(2, "Kanal - YouTube", "chrome.exe", (0, 0, 800, 600), 0, False, False, True)
+    hit.name = "Abone ol"
+    assert check(click, PolicyContext(hit=hit, foreground=youtube)).kind == "confirm"
+    assert check(click, PolicyContext(hit=hit, foreground=youtube, said_text="Kanala abone ol")).kind == "allow"
+
+
 @pytest.mark.parametrize("name, automation_id", [("Close", ""), ('"Kapat"', ""), ("", "TitleBarCloseButton")])
 def test_close_button_hit_needs_confirmation(name, automation_id):
     hit = Element(0, name, "Button", (100, 90, 110, 105), automation_id, CHROME)
