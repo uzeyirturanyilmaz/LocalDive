@@ -211,3 +211,9 @@ def test_unusable_second_look_does_not_block_the_end():
     agent = pilot(["Click()", "Finished()"])
     agent.llm.verdicts = [("hmm", {})]
     assert agent.run("Tıkla").ok
+
+
+def test_technical_element_names_are_left_out():
+    from localdive.agent.pilot import _plain_name
+    assert [_plain_name(n) for n in ("DesktopWindowXamlSource", "CoreInput", "PopupHost")] == ["", "", ""]
+    assert all(_plain_name(n) == n for n in ("Yeni", "Hesap Makinesi", "YouTube Ana Sayfası", "KARTAL-472", "taslak.txt", "OK"))

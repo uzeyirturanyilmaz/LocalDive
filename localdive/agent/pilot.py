@@ -92,6 +92,12 @@ def _messages(command, history, current, feedback, notes, context, vision_tokens
     return out
 
 
+def _plain_name(name):
+    """The visible label of a clicked element, without class-like names ("DesktopWindowXamlSource", "CoreInput"):
+    the second look once took such a name for the project code the user had asked about."""
+    return "" if re.fullmatch(r"(?:[A-ZÇĞİÖŞÜ][a-zçğıöşü0-9]+){2,}", name or "") else (name or "")
+
+
 def _window_id(window):
     return window.hwnd if window else None
 
@@ -236,7 +242,7 @@ class Pilot(RunControl):
             if action.kind in POINT_ACTIONS:
                 point = _pixel(frame, action.x, action.y) if action.x is not None else self.cursor_pos()
             verdict, hit, identity = self._review(action, said, point, clicked)
-            name = hit.name if hit else ""
+            name = _plain_name(hit.name) if hit else ""
             status, reason = "executed", ""
             if verdict.kind == "block":
                 status, reason = "blocked", verdict.reason
@@ -347,7 +353,8 @@ class Pilot(RunControl):
         text = (f"Task given by the user: {command.split(chr(10), 1)[0]}\n\nEverything that was really done:\n{did}\n\n"
                 "Look at the current Windows screen. Was the whole task done? Judge only by the actions listed and what is "
                 "visible. An open context menu, an unsaved form or a missing step means it is not done. A page may carry "
-                "another title than the user's word for it. Reply only with JSON: "
+                "another title than the user's word for it. Information read earlier on a page that is no longer visible "
+                "cannot be judged now: do not count it as missing or wrong. Reply only with JSON: "
                 '{"complete": true or false, "why": "one short sentence in Turkish"}')
         try:
             asked = time.monotonic()
@@ -365,6 +372,7 @@ class Pilot(RunControl):
         history, notes = [], []
         feedback, previous, repeated, invalid = "", None, 0, 0
         refused = executed = asked_again = second_look = False
+        summary = ""
         clicked = None
         for _ in range(self.settings.max_steps):
             self._ready()
@@ -409,12 +417,13 @@ class Pilot(RunControl):
                     second_look = True
                     self._settle()
                     complete, seen = self._second_look(command, records)
+                    summary = seen if complete else ""
                     if not complete:
                         feedback = (f"Bağımsız kontrol görevin bitmediğini söylüyor: {seen}\n"
                                     "Ekrana yeniden bak. Eksik varsa tamamla, gerçekten bittiyse yeniden Finished de.")
                         continue
                 if not refused and executed:
-                    return True, terminal.text or "Görev tamamlandı."
+                    return True, terminal.text or summary or "Görev tamamlandı."
                 if asked_again:
                     return False, "Görevin tamamlandığını doğrulayamadım. Son eylemler reddedildi veya uygulanmadı."
                 asked_again = True
