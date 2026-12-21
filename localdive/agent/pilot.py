@@ -382,11 +382,12 @@ class Pilot(RunControl):
             vision_tokens = max(1, frame.width * frame.height // (28 * 28))
             messages = _messages(command, history, image, feedback, notes, context, vision_tokens)
             asked = time.monotonic()
-            raw, _ = self._gaze_chat(messages, frame)
+            raw, timings = self._gaze_chat(messages, frame)
             raw = venus.complete_thought(raw)
             actions = venus.parse(raw)
             self._trace(told=feedback, seconds=round(time.monotonic() - asked, 2), raw=raw,
-                        actions=[a.kind for a in actions])
+                        actions=[a.kind for a in actions],
+                        **{k: timings[k] for k in ("sent_kb", "first_s") if k in (timings or {})})
             prior_text = feedback if history else context
             history.append((raw, image, prior_text))
             if len(history) > 2:

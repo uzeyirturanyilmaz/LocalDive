@@ -98,6 +98,8 @@ def test_streaming_chat_split_utf8_usage_done_and_keepalive(via_gateway, monkeyp
                 assert seen == ["<think>\nİşaret (432, 282)",
                                 "<think>\nİşaret (432, 282)\n</think>\n\n<action>", content]
                 assert timings.pop("wall_ms") > 0
+                assert timings.pop("first_s") >= 0
+                timings.pop("sent_kb", None)  # remote only
                 assert timings == {**TIMINGS, "usage": USAGE}
                 current = llm._chat_gateway.connection.sock
                 if attempt == 0:

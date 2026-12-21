@@ -25,5 +25,9 @@ Everything else gets 401. Requests with an `Origin` header are refused (no brows
 - `POST /model {"name"}` → switch model
 - `POST /v1/chat/completions` → proxied to llama-server; client disconnect closes the upstream request
 - `POST /asr?mode=final|quick&languages=tr,en` body = int16 LE mono 16 kHz → `{text, lang}`
+Screenshots cross the network once: the gateway keeps the last 12 (24 MB, memory only, forgotten on unload) and advertises
+`"image_refs": true` in `/health`; the client then sends `localdive-image:<sha256>` for a picture it already sent. An unknown
+reference gives 409 with `missing_images` and the client repeats the request in full. The model receives the same request.
+Each chat writes one line of sizes and times to `logs/server.log`; the client's trace has `sent_kb` and `first_s`.
 Models load on the first wake/request and unload 10 minutes after the last keepalive/request, so the GPU is free when
 nobody uses LocalDive. The gateway never listens to a microphone and never touches the screen.

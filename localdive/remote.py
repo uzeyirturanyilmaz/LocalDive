@@ -1,4 +1,5 @@
 """HTTP transport shared by the remote speech and language model clients."""
+import hashlib
 import http.client
 import io
 import json
@@ -14,10 +15,28 @@ from .config import ROOT
 TOKEN_PATH = ROOT / "data" / "server_token"
 OFFLINE = "Model sunucusuna ulaşılamıyor. Ana bilgisayar açık mı?"
 LOADING = "Model yükleniyor"
+IMAGE_DATA = "data:image/"
+IMAGE_REF = "localdive-image:"  # followed by the sha256 of a data URL the gateway already has
 
 
 class GatewayError(Exception):
-    pass
+    missing_images = False
+
+
+def image_key(url):
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+
+def map_images(messages, replace):
+    """A copy of the messages with every image URL passed through replace; the caller's messages stay untouched."""
+    def part(item):
+        image = item.get("image_url") if isinstance(item, dict) else None
+        if not isinstance(image, dict) or not isinstance(image.get("url"), str):
+            return item
+        return {**item, "image_url": {**image, "url": replace(image["url"])}}
+
+    return [{**message, "content": [part(item) for item in message["content"]]}
+            if isinstance(message.get("content"), list) else message for message in messages]
 
 
 class _GatewayResponse(http.client.HTTPResponse):
@@ -161,7 +180,9 @@ class GatewayConnection:
                     if not isinstance(data, dict):
                         raise ValueError("Expected a JSON object")
                     if response.status != 200:
-                        raise GatewayError(data.get("error") or OFFLINE)
+                        error = GatewayError(data.get("error") or OFFLINE)
+                        error.missing_images = response.status == 409 and data.get("missing_images") is True
+                        raise error
                     return data
             except (OSError, http.client.HTTPException) as exc:
                 self.close()

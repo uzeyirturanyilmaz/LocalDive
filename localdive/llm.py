@@ -11,11 +11,13 @@ import urllib.request
 from pathlib import Path
 
 from .config import ROOT, Settings
-from .remote import GatewayConnection, GatewayError, LOADING, OFFLINE
+from .remote import (GatewayConnection, GatewayError, IMAGE_DATA, IMAGE_REF, LOADING, OFFLINE,
+                     image_key, map_images)
 
 DEFAULT_EXE = ROOT / "tools" / "llama.cpp" / "llama-server.exe"
 RESTARTING = "Model yeniden başlatılıyor"
 CREATE_NO_WINDOW = 0x08000000
+SENT_IMAGES = 6  # fewer than the gateway keeps, so a remembered image is normally still there
 
 
 def nvidia_gpu() -> tuple[int, int]:
@@ -128,6 +130,7 @@ class LLM:
         self._chat_condition = threading.Condition()
         self._chat_gateway = self._gateway()
         self._chat_cancel = None
+        self._sent_images: list[str] = []  # newest last
 
     def _gateway(self):
         return GatewayConnection(self.base_url, local_token=self.settings.role == "host")
@@ -202,6 +205,35 @@ class LLM:
             raise LLMError(str(exc)) from exc
         finally:
             conn.close()
+
+    def _remote_chat(self, body, timeout, cancel, read_stream):
+        """Each screenshot crosses the network once; later steps name it by its hash."""
+        if not self._health.get("image_refs"):
+            encoded = json.dumps(body).encode("utf-8")
+            return self._persistent_chat(encoded, timeout, cancel, read_stream), len(encoded)
+        known, used = set(self._sent_images), []
+
+        def shorten(url):
+            if not url.startswith(IMAGE_DATA):
+                return url
+            used.append(key := image_key(url))
+            return IMAGE_REF + key if key in known else url
+
+        encoded = json.dumps({**body, "messages": map_images(body["messages"], shorten)}).encode("utf-8")
+        sent = len(encoded)
+        try:
+            data = self._persistent_chat(encoded, timeout, cancel, read_stream)
+        except LLMError as exc:
+            if not getattr(exc.__cause__, "missing_images", False):
+                raise
+            # The gateway restarted or unloaded: it needs the pictures again.
+            self._sent_images = []
+            encoded = json.dumps(body).encode("utf-8")
+            sent += len(encoded)
+            data = self._persistent_chat(encoded, timeout, cancel, read_stream)
+        self._sent_images = ([key for key in self._sent_images if key not in used]
+                             + list(dict.fromkeys(used)))[-SENT_IMAGES:]
+        return data, sent
 
     def _persistent_chat(self, body, timeout, cancel, read_stream=None):
         cancel = cancel if cancel is not None else threading.Event()
@@ -378,32 +410,39 @@ class LLM:
             body["thinking_budget_tokens"] = thinking_budget
         if schema is not None:
             body["response_format"] = {"type": "json_object", "schema": schema}
-        read_stream = None
+        read_stream = first_s = None
         if on_text is not None:
             body.update(stream=True, stream_options={"include_usage": True})
 
-            def read_stream(response, stream_cancel):
-                return _read_chat_stream(response, on_text, stream_cancel)
+            def timed(text):
+                nonlocal first_s
+                if first_s is None:
+                    first_s = time.perf_counter() - t
+                on_text(text)
 
-        encoded = json.dumps(body).encode("utf-8")
+            def read_stream(response, stream_cancel):
+                return _read_chat_stream(response, timed, stream_cancel)
+
+        sent = None
         t = time.perf_counter()
         try:
             if self.remote:
                 if error := self.remote_error():
                     raise LLMError(error)
-                data = self._persistent_chat(encoded, timeout, cancel, read_stream)
+                data, sent = self._remote_chat(body, timeout, cancel, read_stream)
             elif read_stream is not None:
-                data = self._persistent_chat(encoded, timeout, cancel, read_stream)
+                data = self._persistent_chat(json.dumps(body).encode("utf-8"), timeout, cancel, read_stream)
             elif cancel is not None:
                 conn = GatewayConnection(self.base_url)
                 try:
-                    data = conn.request("/v1/chat/completions", body=encoded, timeout=timeout, cancel=cancel)
+                    data = conn.request("/v1/chat/completions", body=json.dumps(body).encode("utf-8"),
+                                        timeout=timeout, cancel=cancel)
                 except GatewayError as exc:
                     raise LLMError(str(exc)) from exc
                 finally:
                     conn.close()
             else:
-                req = urllib.request.Request(self.base_url + "/v1/chat/completions", encoded,
+                req = urllib.request.Request(self.base_url + "/v1/chat/completions", json.dumps(body).encode("utf-8"),
                                              {"Content-Type": "application/json"})
                 with urllib.request.urlopen(req, timeout=timeout) as r:
                     data = json.loads(r.read())
@@ -423,6 +462,10 @@ class LLM:
             raise LLMError("Model geçersiz yanıt verdi") from e
         timings = dict(data.get("timings") or {})
         timings["wall_ms"] = (time.perf_counter() - t) * 1000
+        if sent is not None:
+            timings["sent_kb"] = round(sent / 1024)
+        if first_s is not None:
+            timings["first_s"] = round(first_s, 2)
         if "usage" in data:
             timings["usage"] = data["usage"]
         return content, timings

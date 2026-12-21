@@ -1,6 +1,7 @@
 """Loopback gateway for the host's language and speech models."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
@@ -11,6 +12,7 @@ import http.client
 import json
 import logging
 from logging.handlers import RotatingFileHandler
+import re
 import secrets
 import select
 import socket
@@ -23,7 +25,7 @@ import numpy as np
 from .app import kill_on_close_job, single_instance
 from .config import ROOT, load_settings
 from .llm import LLM, nvidia_gpu
-from .remote import LOADING, TOKEN_PATH, _GatewayResponse
+from .remote import IMAGE_DATA, IMAGE_REF, LOADING, TOKEN_PATH, _GatewayResponse, image_key, map_images
 from .speech import WhisperEngine
 from .tailscale import host_login, serve_peer, status
 
@@ -33,6 +35,8 @@ CHAT_LIMIT = 64 * 1024**2
 ASR_LIMIT = 4 * 1024**2
 BAD_INPUT = "Geçersiz istek"
 LOAD_ERROR = "Model yüklenemedi"
+IMAGE_COUNT = 12
+IMAGE_BYTES = 24 * 1024**2
 try:
     VERSION = version("localdive")
 except PackageNotFoundError:
@@ -44,6 +48,52 @@ class RequestError(Exception):
         self.code, self.message = code, message
 
 
+class MissingImages(RequestError):
+    def __init__(self):
+        super().__init__(409, "Ekran görüntüsü yeniden gerekli")
+
+
+class ImageCache:
+    """The last screenshots, in memory only, so that a client sends each one once."""
+
+    def __init__(self, count=IMAGE_COUNT, size=IMAGE_BYTES):
+        self.count, self.size = count, size
+        self._images = OrderedDict()
+        self._lock = threading.Lock()
+
+    def expand(self, messages):
+        """(messages with every reference replaced by its image, new images, reused images)"""
+        new = reused = 0
+
+        def full(url):
+            nonlocal new, reused
+            if url.startswith(IMAGE_DATA):
+                new += 1
+                self._images[key := image_key(url)] = url
+                self._images.move_to_end(key)
+            elif url.startswith(IMAGE_REF):
+                key = url[len(IMAGE_REF):]
+                if not re.fullmatch(r"[0-9a-f]{64}", key):
+                    raise RequestError(400, BAD_INPUT)
+                if key not in self._images:
+                    raise MissingImages()
+                reused += 1
+                self._images.move_to_end(key)
+                url = self._images[key]
+            return url
+
+        with self._lock:
+            try:
+                return map_images(messages, full), new, reused
+            finally:
+                while len(self._images) > self.count or sum(map(len, self._images.values())) > self.size:
+                    self._images.popitem(last=False)
+
+    def clear(self):
+        with self._lock:
+            self._images.clear()
+
+
 class ModelHost:
     def __init__(self, settings, *, llm=None, whisper=None, clock=time.monotonic,
                  idle_s=600, ready_timeout=300, gpu_probe=nvidia_gpu):
@@ -52,6 +102,7 @@ class ModelHost:
         self.whisper = whisper if whisper is not None else WhisperEngine()
         self.clock, self.idle_s, self.ready_timeout = clock, idle_s, ready_timeout
         self._gpu_probe = gpu_probe
+        self.images = ImageCache()
         self._gpu = (0, 0)
         self._changed = threading.Condition()
         self._asr = threading.Condition()
@@ -71,6 +122,7 @@ class ModelHost:
                 "app": "LocalDive", "version": VERSION, "models": self._state,
                 "model": self.settings.model, "available": list(self.settings.models),
                 "error": LOAD_ERROR if self._state == "error" else "",
+                "image_refs": True,
                 "gpu_used_mb": self._gpu[0], "gpu_total_mb": self._gpu[1],
             }
 
@@ -130,6 +182,7 @@ class ModelHost:
                 self._changed.notify_all()
 
     def _unload(self):
+        self.images.clear()
         try:
             self.llm.stop()
         finally:
@@ -285,6 +338,8 @@ class Handler(BaseHTTPRequestHandler):
             return True
 
     def _proxy(self, body):
+        """Returns when the first byte of the answer arrived, or None."""
+        first = None
         conn = http.client.HTTPConnection("127.0.0.1", self.server.host.settings.llm_port, timeout=300)
         done = threading.Event()
         cancel = threading.Event()
@@ -313,10 +368,12 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header("Transfer-Encoding", "chunked")
                     self.end_headers()
                     while chunk := response.read1(16384):
+                        first = first or time.monotonic()
                         self.wfile.write(b"%x\r\n" % len(chunk) + chunk + b"\r\n")
                     self.wfile.write(b"0\r\n\r\n")
                 else:
                     data = response.read()
+                    first = time.monotonic()
                     replied = True
                     self._send(response.status, data, content_type)
         except (OSError, http.client.HTTPException):
@@ -328,6 +385,7 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
             if watcher is not None:
                 watcher.join()
+        return first
 
     def _dispatch(self):
         self._authorized()
@@ -348,15 +406,24 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError(400, BAD_INPUT)
             self._json(host.switch_model(data["name"]))
         elif path.path == CHAT:
+            started = time.monotonic()
             body = self._body(CHAT_LIMIT)
+            received, size = time.monotonic(), len(body)
             data = json.loads(body)
             if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
                 raise RequestError(400, BAD_INPUT)
             if any(not isinstance(message, dict) or not isinstance(message.get("role"), str)
                    for message in data["messages"]):
                 raise RequestError(400, BAD_INPUT)
+            data["messages"], new, reused = host.images.expand(data["messages"])
+            if reused:
+                body = json.dumps(data).encode("utf-8")
             with host.request(self._disconnected):
-                self._proxy(body)
+                asked = time.monotonic()
+                first = self._proxy(body)
+            log.info("chat: %d KB alındı %.2f s, ilk yanıt %.2f s, toplam %.2f s, görüntü %d yeni %d eski",
+                     size / 1024, received - started, (first or time.monotonic()) - asked,
+                     time.monotonic() - started, new, reused)
         elif path.path == "/asr":
             query = parse_qs(path.query, keep_blank_values=True)
             modes = query.get("mode", [])
@@ -390,7 +457,10 @@ class Handler(BaseHTTPRequestHandler):
         except RequestError as exc:
             self.close_connection = True
             try:
-                self._json({"error": exc.message}, exc.code)
+                data = {"error": exc.message}
+                if isinstance(exc, MissingImages):
+                    data["missing_images"] = True
+                self._json(data, exc.code)
             except OSError:
                 pass
         except OSError:
