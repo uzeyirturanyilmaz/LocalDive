@@ -6,6 +6,7 @@ import ctypes
 import json
 import os
 import subprocess
+import time
 import unicodedata
 import winreg
 from functools import lru_cache
@@ -108,26 +109,85 @@ def resolve_app(name: str) -> App | None:
     return None
 
 
-def focus(window) -> bool:
+def _focus_api():
     user32 = ctypes.windll.user32
-    hwnd = wintypes.HWND(window.hwnd)
-    if window.minimized:
-        user32.ShowWindowAsync(hwnd, 9)  # SW_RESTORE
-    if not window.focused or window.minimized:
-        user32.SetForegroundWindow(hwnd)
-    if user32.GetForegroundWindow() == window.hwnd:
-        return True
-    try:
-        import uiautomation as auto
+    hwnd, flag, dword = wintypes.HWND, wintypes.BOOL, wintypes.DWORD
+    signatures = {
+        "GetForegroundWindow": ((), hwnd),
+        "GetAncestor": ((hwnd, wintypes.UINT), hwnd),
+        "IsIconic": ((hwnd,), flag),
+        "IsWindow": ((hwnd,), flag),
+        "ShowWindowAsync": ((hwnd, ctypes.c_int), flag),
+        "SetForegroundWindow": ((hwnd,), flag),
+        "BringWindowToTop": ((hwnd,), flag),
+        "SwitchToThisWindow": ((hwnd, flag), None),
+        "GetWindowThreadProcessId": ((hwnd, ctypes.POINTER(dword)), dword),
+        "AttachThreadInput": ((dword, dword, flag), flag),
+        "PeekMessageW": ((ctypes.POINTER(wintypes.MSG), hwnd, wintypes.UINT, wintypes.UINT, wintypes.UINT), flag),
+    }
+    for name, (args, result) in signatures.items():
+        function = getattr(user32, name)
+        function.argtypes, function.restype = args, result
+    return user32
 
-        with auto.UIAutomationInitializerInThread():
-            control = auto.ControlFromHandle(window.hwnd)
-            if control is not None:
-                control.SetFocus()
-                return True  # The caller verifies foreground state.
-    except Exception:
-        pass
-    return False
+
+def _poll(predicate, timeout: float = 0.3) -> bool:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.015, remaining))
+    return True
+
+
+def focus(window) -> bool:
+    from localdive.agent import executor
+
+    user32 = _focus_api()
+    hwnd = window.hwnd
+    if not hwnd or not user32.IsWindow(hwnd):
+        return False
+
+    def foreground():
+        front = user32.GetForegroundWindow()
+        return bool(front and (front == hwnd or user32.GetAncestor(front, 3) == hwnd))  # GA_ROOTOWNER
+
+    if user32.IsIconic(hwnd):
+        user32.ShowWindowAsync(hwnd, 9)  # SW_RESTORE
+        if not _poll(lambda: not user32.IsIconic(hwnd)):
+            return False
+        if _poll(foreground):
+            return True
+
+    user32.SetForegroundWindow(hwnd)
+    if _poll(foreground):
+        return True
+
+    executor.tap_virtual_key(0xE8)  # Unassigned virtual key.
+    user32.PeekMessageW(ctypes.byref(wintypes.MSG()), None, 0, 0, 0)  # Ensure this thread has a queue.
+    current_thread = ctypes.windll.kernel32.GetCurrentThreadId()
+    front = user32.GetForegroundWindow()
+    front_thread = user32.GetWindowThreadProcessId(front, None) if front else 0
+    attached = (front_thread and front_thread != current_thread
+                and user32.AttachThreadInput(current_thread, front_thread, True))
+    try:
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+    finally:
+        if attached:
+            user32.AttachThreadInput(current_thread, front_thread, False)
+    if _poll(foreground):
+        return True
+
+    user32.SwitchToThisWindow(hwnd, True)
+    if _poll(foreground):
+        return True
+
+    user32.ShowWindowAsync(hwnd, 6)  # SW_MINIMIZE
+    _poll(lambda: user32.IsIconic(hwnd))
+    user32.ShowWindowAsync(hwnd, 9)
+    return _poll(lambda: not user32.IsIconic(hwnd) and foreground())
 
 
 def browser_name(prog_id: str) -> str | None:

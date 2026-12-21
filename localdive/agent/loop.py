@@ -141,6 +141,7 @@ class Agent:
         self.sleep = sleep or time.sleep
         self._stop = threading.Event()
         self._task_app: str | None = None  # process of the app this command works in
+        self._focus_failure: tuple[int | None, int | None, str] | None = None
         self._resume = threading.Event()
         self._resume.set()
         self._confirms: dict[str, tuple[threading.Event, list]] = {}
@@ -245,6 +246,7 @@ class Agent:
     def begin_command(self) -> None:
         """A new user command: forget which app the previous one worked in."""
         self._task_app = None
+        self._focus_failure = None
 
     def _note_task_window(self) -> None:
         """Right after one of our own actions settles, the app in front is the one this task works in."""
@@ -267,42 +269,57 @@ class Agent:
             self.sleep(0.4)
         return ok
 
-    def _restore_window(self, seen) -> None:
+    def _restore_window(self, seen) -> bool:
         """The user may switch windows while the model is thinking. The click was planned on `seen`, so
         bring it back first; otherwise the click lands on whatever the user is looking at."""
         if seen is None:
-            return
+            return True
         try:
             snap = self.world.snapshot()
         except Exception:
-            return
+            return False
         front = next((w for w in snap.windows if w.focused), None)
-        if front is not None and front.hwnd != seen.hwnd:
-            target = next((w for w in snap.windows if w.hwnd == seen.hwnd), None)
-            if target is not None:
-                self._bring_forward(target)
+        if front is not None and front.hwnd == seen.hwnd:
+            return True
+        target = next((w for w in snap.windows if w.hwnd == seen.hwnd), None)
+        return target is not None and self._bring_forward(target)
 
     def _keep_task_window(self, snap):
         """If the user brought another app forward mid-run (for example to watch LocalDive work),
         bring the task's app back before looking, so clicks never land on the other app."""
         app = getattr(self, "_task_app", None)
         front = next((w for w in snap.windows if w.focused), None)
-        if not app or front is None or (front.process or "").casefold() == app:
+        if not app or (front is not None and (front.process or "").casefold() == app):
+            self._focus_failure = None
             return snap
         target = next((w for w in snap.windows if (w.process or "").casefold() == app), None)
-        if target is None or not self._bring_forward(target):
+        attempt = (front.hwnd if front else None, target.hwnd if target else None, app)
+        if attempt == getattr(self, "_focus_failure", None):
             return snap
+        if target is None or not self._bring_forward(target):
+            self._focus_failure = attempt
+            return snap
+        self._focus_failure = None
         return self.world.snapshot()
+
+    def _focus_feedback(self) -> str:
+        if self._focus_failure is None:
+            return ""
+        return (f"{self._focus_failure[2]} penceresi öne getirilemedi. "
+                "Aynı açma veya odaklama işlemini tekrarlama. Ekrana göre başka bir adım seç.")
 
     def _verify(self, task: str) -> tuple[bool, str]:
         snap = self._keep_task_window(self.world.snapshot())
+        feedback = self._focus_feedback()
+        if feedback:
+            feedback += " "
         frame = snap.frame if snap.frame is not None else screen.capture()
         img = frame.resize(SENT, Image.Resampling.LANCZOS) if frame.size != SENT else frame
         raw, _ = self._chat([{"role": "user", "content": [
             {"type": "text", "text": "NOW"},
             {"type": "image_url", "image_url": {"url": "data:image/png;base64," + self._png_b64(img)}},
             {"type": "text", "text": f"Task: {task}. Look at the screen. Is the task actually complete? "
-             "Reply JSON {complete: bool, evidence: str}"},
+             f"{feedback}Reply JSON {{complete: bool, evidence: str}}"},
         ]}], schema=VERIFY_SCHEMA, max_tokens=256)
         try:
             result = json.loads(raw)
@@ -428,6 +445,8 @@ class Agent:
         policy_blocks = 0
         stuck = 0  # blocked/declined steps in a row, any reason
         verify_fails = 0
+        self._focus_failure = None
+        failed_focus_tools = set()
         last_typed = ""
 
         def cur_task() -> str:
@@ -475,6 +494,8 @@ class Agent:
                         break
                     misses.append(missed[r.index])
             context = [cur_task(), self._screen_context(snap, size)]
+            if feedback := self._focus_feedback():
+                context.append(feedback)
             if extra_context:
                 context.append(extra_context)
             lines = list(history)
@@ -569,6 +590,16 @@ class Agent:
                     if stuck >= STUCK_LIMIT:
                         return False, STUCK
                     continue
+                focus_call = (seen.hwnd if seen else None, name,
+                              tools.apps.normalize(str(args.get("name", args.get("title", "")))))
+                if name in ("open_app", "focus_window") and focus_call in failed_focus_tools:
+                    why = tools.FOCUS_FAILED + " Başka bir yol dene."
+                    rec("blocked")
+                    history.append(f"step {index}: blocked: {why}")
+                    stuck += 1
+                    if stuck >= STUCK_LIMIT:
+                        return False, STUCK
+                    continue
                 result = self._run_tool(index, name, args, said, subgoals[sg] if subgoals else command)
                 if self._stop.is_set():
                     return False, STOPPED
@@ -581,11 +612,15 @@ class Agent:
                     pending = f"step {index}: {why} | expected: {expectation}"
                     if name != "wait_for_window":
                         self._settle(name in ("open_url", "web_search"), None)
-                    self._note_task_window()
+                    if result.data.get("focused", True):
+                        self._note_task_window()
                 else:
                     if why == tools.DECLINED_MESSAGE:
                         return False, DECLINED
                     history.append(f"step {index}: tool failed: {why}")
+                    if why == tools.FOCUS_FAILED:
+                        failed_focus_tools.add(focus_call)
+                        history.append("Aynı açma veya odaklama işlemini tekrarlama. Başka bir adım seç.")
                 continue
             else:
                 typing_click = action.kind == "type" and not action.text.strip() and bool(
@@ -663,7 +698,14 @@ class Agent:
 
             if self._stop.is_set():
                 return False, STOPPED
-            self._restore_window(seen)
+            if not self._restore_window(seen):
+                why = f"{seen.title} öne getirilemedi. Ekran değiştiği için eylem uygulanmadı."
+                rec("blocked")
+                history.append(why)
+                stuck += 1
+                if stuck >= STUCK_LIMIT:
+                    return False, STUCK
+                continue
             self.events.emit("step", index=index, label=self._label(action),
                              target={"x": screen_xy[0], "y": screen_xy[1]} if screen_xy else None)
             if action.kind == "type":

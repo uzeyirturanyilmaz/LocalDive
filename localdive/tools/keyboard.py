@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 from localdive.agent import executor
 
@@ -66,8 +66,9 @@ def _replacement(old: str, text: str, pattern) -> str | None:
     return None
 
 
-def type_text(text: str, stopped) -> tuple[bool, str, dict]:
-    with focused_control() as (control, auto):
+def type_text(text: str, stopped, *, bound_document=None) -> tuple[bool, str, dict]:
+    source = focused_control() if bound_document is None else nullcontext(bound_document)
+    with source as (control, auto):
         value = _pattern(control, auto.PatternId.ValuePattern)
         document = _pattern(control, auto.PatternId.TextPattern)
         editable = control is None or control.ControlTypeName in ("EditControl", "DocumentControl")
@@ -95,6 +96,8 @@ def type_text(text: str, stopped) -> tuple[bool, str, dict]:
             return None
 
         old = read()
+        if bound_document is not None and (value is None or old != ""):
+            return False, "Boş test belgesi güvenli yazma için doğrulanamadı.", {}
         replacement = _replacement(old, text, document) if value is not None and old is not None else None
         wrote = False
         if stopped():
@@ -112,6 +115,8 @@ def type_text(text: str, stopped) -> tuple[bool, str, dict]:
                 if not wrote and observed is not None and observed != old:
                     return False, "Yazılan metin doğrulanamadı.", {"verified": False}
         if not wrote:
+            if bound_document is not None:
+                return False, "Test belgesine güvenli yazma başarısız.", {}
             unicode_input(text, stopped)
         if stopped():
             return False, "Kullanıcı durdurdu", {}

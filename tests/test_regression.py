@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from localdive import regression
 from localdive.agent import loop, uia, world
 from localdive.agent.types import RunResult
 from localdive.config import load_settings
@@ -23,8 +24,6 @@ def _after(title, process, text="", **extra):
      _after("Gmail", "chrome.exe", "New Message\ntest@gmail.com\nmerhaba\nMessage sent")),
     ("spotify_search", _after("Spotify", "Spotify.exe", "Billie Eilish"),
      _after("Billie Eilish - Spotify", "chrome.exe", "Billie Eilish")),
-    ("notepad_text", _after("Yeni belge - Not Defteri", "notepad.exe", "Bugün hava çok güzel."),
-     _after("Yeni belge - Not Defteri", "notepad.exe", "Bugün hava çok soğuk.")),
     ("incognito_site", _after("YouTube - Gizli", "chrome.exe", url="https://www.youtube.com"),
      _after("YouTube", "chrome.exe", url="https://youtube.com")),
 ])
@@ -93,4 +92,87 @@ def test_runner_refuses_confirms(monkeypatch, tmp_path, capsys):
         assert "gmail_draft" in capsys.readouterr().out
     finally:
         store.close()
+
+
+def test_notepad_preparation_creates_unique_empty_file_and_checks_foreground(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    launched = []
+    monkeypatch.setattr(regression.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(regression.subprocess, "Popen", launched.append)
+    personal = SimpleNamespace(hwnd=1, title="Kişisel.txt - Not Defteri", process="Notepad.exe", focused=True)
+    monkeypatch.setattr(world, "list_windows", lambda: [personal])
+    assert regression._prepare_notepad(timeout=0) is None
+    old_path = Path(launched[0][1])
+    assert old_path.parent == tmp_path and old_path.name.startswith("localdive_test_")
+    assert launched[0][0] == "notepad.exe" and old_path.read_bytes() == b""
+
+    def foreground():
+        title = Path(launched[-1][1]).name + " - Not Defteri"
+        return [SimpleNamespace(hwnd=2, title=title, process="Notepad.exe", focused=True)]
+
+    monkeypatch.setattr(world, "list_windows", foreground)
+    name, hwnd = regression._prepare_notepad(timeout=0)
+    assert name != old_path.name and hwnd == 2
+
+
+def test_notepad_verification_ignores_other_tabs_and_ui_labels():
+    task = dict(next(t for t in TASKS if t["id"] == "notepad_text"),
+                document_name="localdive_test_example.txt", document_hwnd=2)
+    target = dict(hwnd=2, process="Notepad.exe", title="localdive_test_example.txt - Not Defteri", focused=True)
+    assert check(task, {"windows": [target], "document_text": task["text"]})
+    assert not check(task, {"windows": [target], "focused_text": task["text"]})
+    assert not check(task, {"windows": [dict(target, title="Kişisel.txt")], "document_text": task["text"]})
+    assert not check(task, {"windows": [dict(target, focused=False)], "document_text": task["text"]})
+    assert not check(task, {"windows": [dict(target, hwnd=3)], "document_text": task["text"]})
+
+
+def test_notepad_runner_skips_before_agent_or_observer_can_use_personal_tab(monkeypatch):
+    monkeypatch.setattr(regression, "_prepare_notepad", lambda: None)
+
+    class FakeAgent:
+        def __init__(self, *_):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(loop, "Agent", FakeAgent)
+    rows = run_all(None, None, store=object(), only="notepad_text", observe=lambda: pytest.fail("Observed personal tab"))
+    assert rows[0]["skipped"] and not rows[0]["ok"] and rows[0]["steps"] == 0
+    assert "başlığında doğrulanamadı" in rows[0]["reason"]
+
+
+@pytest.mark.parametrize("writable", [False, True])
+def test_notepad_task_only_writes_to_bound_editor(monkeypatch, writable):
+    from contextlib import nullcontext
+    from localdive.tools import keyboard
+
+    class Value:
+        IsReadOnly = False
+        Value = ""
+
+        def SetValue(self, text, waitTime):
+            if writable:
+                self.Value = text
+            return writable
+
+    value = Value()
+    editor = SimpleNamespace(IsOffscreen=False, ControlTypeName="DocumentControl", IsPassword=False,
+                             IsEnabled=True, GetPattern=lambda p: value if p == 1 else None)
+    hidden = SimpleNamespace(IsOffscreen=True)
+    root = SimpleNamespace(IsOffscreen=False, ControlTypeName="WindowControl", GetChildren=lambda: [editor, hidden])
+    auto = SimpleNamespace(UIAutomationInitializerInThread=nullcontext, ControlFromHandle=lambda h: root if h == 2 else None,
+                           PatternId=SimpleNamespace(ValuePattern=1, TextPattern=2))
+    monkeypatch.setitem(sys.modules, "uiautomation", auto)
+    monkeypatch.setattr(keyboard, "unicode_input", lambda *_: pytest.fail("Global input could reach a personal tab"))
+    name = "localdive_test_example.txt"
+    monkeypatch.setattr(regression, "_prepare_notepad", lambda: (name, 2))
+    monkeypatch.setattr(world, "list_windows", lambda: [
+        SimpleNamespace(hwnd=2, title=name + " - Not Defteri", process="Notepad.exe", focused=True),
+    ])
+    task = next(t for t in TASKS if t["id"] == "notepad_text")
+    result = regression.run_notepad_task(task)
+    assert result["ok"] is writable and not result["skipped"]
+    assert value.Value == (task["text"] if writable else "")
 

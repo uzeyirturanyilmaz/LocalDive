@@ -1,16 +1,20 @@
-"""Runs the 6 regression tasks through the RUNNING LocalDive service (overlay visible, Esc-Esc works).
-Every confirmation request is answered with "no" (nothing is ever sent). Usage:
+"""Run live regressions with confirmation requests declined.
+The Notepad task uses the shared document-scoped runner. Other tasks use the running service.
+Usage:
     .venv\\Scripts\\python.exe bench\\run_regression_live.py [--only ID]
 """
 import argparse, asyncio, json, time
+import sys
 from datetime import datetime
 from pathlib import Path
 
 import websockets
 
-from localdive.regression import TASKS, check, _observe
-
 ROOT = Path(__file__).resolve().parents[1]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(ROOT))
+
+from localdive.regression import TASKS, check, _observe, run_notepad_task
 
 
 async def run_task(ws, task, timeout=300):
@@ -46,6 +50,11 @@ async def main(only):
             if only and task["id"] != only:
                 continue
             print(f"\n=== {task['id']}: {task['command']}")
+            if task["id"] == "notepad_text":
+                result = await asyncio.to_thread(run_notepad_task, task)
+                rows.append({"id": task["id"], "ok": result["ok"], "skipped": result["skipped"],
+                             "steps": result["steps"], "s": round(result["total_s"], 1), "note": result["reason"]})
+                continue
             steps, secs, err = await run_task(ws, task)
             await asyncio.sleep(1.5)
             try:
@@ -57,7 +66,8 @@ async def main(only):
             await asyncio.sleep(3)
     print("\nGörev               Sonuç      Adım   Süre")
     for r in rows:
-        print(f"{r['id']:<19} {'Geçti' if r['ok'] else 'Başarısız':<10} {r['steps']:>4} {r['s']:>6}  {r['note']}")
+        status = "Atlandı" if r.get("skipped") else "Geçti" if r["ok"] else "Başarısız"
+        print(f"{r['id']:<19} {status:<10} {r['steps']:>4} {r['s']:>6}  {r['note']}")
     out = ROOT / "regression" / "results"; out.mkdir(parents=True, exist_ok=True)
     (out / f"live_{datetime.now():%Y%m%d_%H%M%S}.json").write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
 

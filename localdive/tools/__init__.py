@@ -65,6 +65,7 @@ _KEY_ALIASES = {"control": "ctrl", "return": "enter", "escape": "esc"}
 _MODIFIER_ORDER = {"ctrl": 0, "alt": 1, "shift": 2, "win": 3}
 STOPPED = "Kullanıcı durdurdu"
 DECLINED_MESSAGE = "Onay verilmedi."
+FOCUS_FAILED = "Pencere öne getirilemedi."
 
 
 def tool_label(name: str, args: dict) -> str:
@@ -158,7 +159,7 @@ def _windows(ctx):
 BROWSER_PROCESSES = ("chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe")
 
 
-def _bring_forward(ctx, processes, timeout_s: float = 2.5) -> None:
+def _bring_forward(ctx, processes, timeout_s: float = 2.5) -> bool:
     """The page opens in a background tab/window; without this the agent re-opened Chrome and clicked
     the taskbar to find it. Wait briefly for the app to come forward, else focus its top window."""
     try:
@@ -167,21 +168,22 @@ def _bring_forward(ctx, processes, timeout_s: float = 2.5) -> None:
             windows = _windows(ctx)
             front = next((w for w in windows if w.focused), None)
             if front is not None and (front.process or "").casefold() in processes:
-                return
+                return True
             time.sleep(0.15)
+        if ctx._stopped():
+            return False
         target = next((w for w in _windows(ctx) if (w.process or "").casefold() in processes), None)
-        if target is not None:
-            apps.focus(target)
+        return target is not None and apps.focus(target)
     except Exception:
-        pass
+        return False
 
 
-def _wait(ctx, match, timeout_s):
+def _wait(ctx, match, timeout_s, *, focus=False):
     end = time.monotonic() + timeout_s
     while not ctx._stopped():
         window = next((w for w in _windows(ctx) if match(w)), None)
         if window is not None:
-            return _window_result(window)
+            return _focus_result(ctx, window) if focus else _window_result(window)
         remaining = end - time.monotonic()
         if remaining <= 0:
             break
@@ -191,6 +193,14 @@ def _wait(ctx, match, timeout_s):
 
 def _window_result(window):
     return ToolResult(True, f"Pencere hazır: {window.title}", {"hwnd": window.hwnd, "title": window.title})
+
+
+def _focus_result(ctx, window):
+    if ctx._stopped():
+        return ToolResult(False, STOPPED)
+    if not apps.focus(window):
+        return ToolResult(False, FOCUS_FAILED)
+    return _window_result(window)
 
 
 def _title_match(title):
@@ -207,12 +217,10 @@ def _open_app(args, ctx):
         return ToolResult(False, STOPPED)
     if existing and not args["new"]:
         window = next((w for w in existing if w.focused), existing[0])
-        if not apps.focus(window):
-            return ToolResult(False, "Pencere öne getirilemedi.")
-        return _wait(ctx, lambda w: w.hwnd == window.hwnd and w.focused, 2)
+        return _focus_result(ctx, window)
     app.launch()
     old = {w.hwnd for w in existing}
-    return _wait(ctx, lambda w: w.hwnd not in old and app.matches(w), 8)
+    return _wait(ctx, lambda w: w.hwnd not in old and app.matches(w), 8, focus=True)
 
 
 def _focus_window(args, ctx):
@@ -221,9 +229,7 @@ def _focus_window(args, ctx):
     if not candidates:
         return ToolResult(False, "Pencere bulunamadı.")
     window = next((w for w in candidates if apps.normalize(w.title) == apps.normalize(args["title"])), candidates[0])
-    if ctx._stopped() or not apps.focus(window):
-        return ToolResult(False, STOPPED if ctx._stopped() else "Pencere öne getirilemedi.")
-    return _wait(ctx, lambda w: w.hwnd == window.hwnd and w.focused, 2)
+    return _focus_result(ctx, window)
 
 
 def _policy_action(name, args):
@@ -302,8 +308,11 @@ def run_tool(name: str, args: dict, ctx: ToolContext) -> ToolResult:
         if name in ("open_url", "web_search"):
             url = _http_url(args["url"]) if name == "open_url" else search_url(args["query"], args["site"])
             os.startfile(url)
-            _bring_forward(ctx, ("spotify.exe",) if url.startswith("spotify:") else BROWSER_PROCESSES)
-            return ToolResult(True, "Web adresi açıldı.", {"url": url})
+            focused = _bring_forward(ctx, ("spotify.exe",) if url.startswith("spotify:") else BROWSER_PROCESSES)
+            if ctx._stopped():
+                return ToolResult(False, STOPPED)
+            message = "Web adresi açıldı." if focused else "Adres açma isteği iletildi. " + FOCUS_FAILED
+            return ToolResult(True, message, {"url": url, "focused": focused})
         if name == "media":
             keyboard.media(args["action"])
         elif name == "press":

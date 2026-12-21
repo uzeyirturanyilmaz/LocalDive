@@ -530,6 +530,52 @@ def test_begin_command_forgets_task_window():
     assert agent._task_app is None
 
 
+def test_restore_failure_skips_stale_input_and_updates_next_prompt(monkeypatch):
+    world = FakeWorld()
+    target = world.foreground
+    other = WindowInfo(2, "Başka pencere", "other.exe", target.rect, 0, False, False, True)
+    switched = False
+
+    def snapshot():
+        return Snapshot(frame=world.img, windows=[target, other] if switched else [target])
+
+    def switch(n):
+        nonlocal switched
+        if n == 1:
+            switched = True
+            target.focused = False
+
+    world.snapshot = snapshot
+    monkeypatch.setattr(tools.apps, "focus", lambda w: False)
+    agent, _, calls = make([act("click", x=500, y=500), act("fail")], world=world, on_call=switch, subgoals=())
+    result = agent.run("Bir öğeye tıkla")
+    assert not calls and result.steps[0].status == "blocked"
+    assert "Notepad öne getirilemedi" in prompt(agent, 2)
+
+
+def test_task_focus_failure_is_reported_and_identical_open_is_not_retried(monkeypatch):
+    world = FakeWorld()
+    spotify = WindowInfo(2, "Spotify", "spotify.exe", (0, 0, 800, 600), 1, False, False)
+    world.snapshot = lambda: Snapshot(frame=world.img, windows=[world.foreground, spotify])
+    focused = []
+    monkeypatch.setattr(tools.apps, "focus", lambda w: focused.append(w.hwnd) or False)
+    tool_calls = []
+
+    def run_tool(*args):
+        tool_calls.append(args)
+        return tools.ToolResult(False, tools.FOCUS_FAILED)
+
+    monkeypatch.setattr(tools, "run_tool", run_tool)
+    open_spotify = act("tool", text=json.dumps({"name": "open_app", "args": {"name": "Spotify"}}))
+    agent, _, _ = make([open_spotify, open_spotify, act("fail")], world=world, subgoals=())
+    agent._task_app = "spotify.exe"
+    result = agent.run("Spotify'ı aç")
+    assert focused == [2] and len(tool_calls) == 1
+    assert "spotify.exe penceresi öne getirilemedi" in prompt(agent, 1)
+    assert tools.FOCUS_FAILED in prompt(agent, 2)
+    assert result.steps[1].status == "blocked"
+
+
 def test_stop_returns_during_a_slow_model_call():
     release = threading.Event()
 

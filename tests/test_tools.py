@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -65,7 +66,80 @@ def test_open_app_focuses_existing_window_unless_new(monkeypatch, new):
     monkeypatch.setattr(apps.App, "launch", launch)
     result = tools.run_tool("open_app", {"name": "Not Defteri", "new": new}, context(windows))
     assert result.ok and result.data["hwnd"] == (2 if new else 1)
-    assert seen == ([("launch", "notepad.exe")] if new else [("focus", 1)])
+    assert seen == ([("launch", "notepad.exe"), ("focus", 2)] if new else [("focus", 1)])
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_open_app_reports_focus_failure(monkeypatch, existing):
+    window = WindowInfo(1, "Not Defteri", "notepad.exe", (0, 0, 800, 600), 0, False, False)
+    windows = [window] if existing else []
+    launch = Mock(side_effect=lambda: windows.append(window))
+    monkeypatch.setattr(apps.App, "launch", launch)
+    monkeypatch.setattr(apps, "focus", Mock(return_value=False))
+    result = tools.run_tool("open_app", {"name": "Not Defteri"}, context(windows))
+    assert not result.ok and result.message == "Pencere öne getirilemedi."
+    assert launch.call_count == int(not existing)
+    apps.focus.assert_called_once_with(window)
+
+
+@pytest.mark.parametrize("stage,expected", [
+    ("restore", ["restore"]), ("direct", ["set"]),
+    ("attached", ["set", "input", "attach", "top", "set", "detach"]),
+    ("switch", ["set", "input", "attach", "top", "set", "detach", "switch"]),
+    ("cycle", ["set", "input", "attach", "top", "set", "detach", "switch", "minimize", "restore"]),
+    ("failure", ["set", "input", "attach", "top", "set", "detach", "switch", "minimize", "restore"]),
+])
+def test_focus_escalates_until_foreground_is_verified(monkeypatch, stage, expected):
+    from localdive.agent import executor
+
+    hwnd, owned, other = 0x123456789, 0x123456790, 2
+    api = Mock()
+    events = []
+    state = SimpleNamespace(front=other, iconic=stage == "restore")
+
+    def activate(event, target):
+        assert target == hwnd
+        events.append(event)
+        if stage == "direct" and event == "set" or stage in ("restore", "cycle") and event == "restore":
+            state.front = hwnd
+        elif stage == "attached" and event == "top" or stage == "switch" and event == "switch":
+            state.front = owned
+        return True
+
+    def show(target, command):
+        state.iconic = command == 6
+        return activate("minimize" if state.iconic else "restore", target)
+
+    def send_input(count, entries, size):
+        assert count == 2 and [(entry.u.ki.wVk, entry.u.ki.dwFlags) for entry in entries] == [(0xE8, 0), (0xE8, 2)]
+        assert executor.injecting_until == float("inf")
+        events.append("input")
+        return count
+
+    def attach(current, front, enable):
+        assert (current, front) == (9, 8)
+        events.append("attach" if enable else "detach")
+        return True
+
+    api.IsWindow.return_value = True
+    api.IsIconic.side_effect = lambda target: state.iconic
+    api.ShowWindowAsync.side_effect = show
+    api.GetForegroundWindow.side_effect = lambda: state.front
+    api.GetAncestor.side_effect = lambda target, flag: hwnd if target == owned and flag == 3 else target
+    api.SetForegroundWindow.side_effect = lambda target: activate("set", target)
+    api.BringWindowToTop.side_effect = lambda target: activate("top", target)
+    api.SwitchToThisWindow.side_effect = lambda target, switch: activate("switch", target)
+    api.GetWindowThreadProcessId.return_value = 8
+    api.AttachThreadInput.side_effect = attach
+    api.SendInput.side_effect = send_input
+    monkeypatch.setattr(apps.ctypes, "windll", SimpleNamespace(user32=api, kernel32=SimpleNamespace(GetCurrentThreadId=lambda: 9)))
+    monkeypatch.setattr(executor, "injecting_until", 0.0)
+    monkeypatch.setattr(apps, "_poll", lambda predicate: predicate())
+
+    assert apps.focus(SimpleNamespace(hwnd=hwnd, minimized=False, focused=True)) is (stage != "failure")
+    assert events == expected
+    assert api.GetForegroundWindow.restype is apps.wintypes.HWND
+    assert api.SetForegroundWindow.argtypes == (apps.wintypes.HWND,)
 
 
 def test_wait_and_focus_window(monkeypatch):
@@ -87,9 +161,20 @@ def test_wait_and_focus_window(monkeypatch):
 def test_url_shell_execution(monkeypatch, name, args, url):
     opened = []
     monkeypatch.setattr(tools.os, "startfile", opened.append)
-    assert tools.run_tool(name, args, context()).ok and opened == [url]
+    monkeypatch.setattr(tools, "_bring_forward", lambda *_: False)
+    result = tools.run_tool(name, args, context())
+    assert result.ok and opened == [url]
+    assert not result.data["focused"] and tools.FOCUS_FAILED in result.message
     assert not tools.run_tool("open_url", {"url": "file:///C:/Windows/notepad.exe"}, context()).ok
     assert opened == [url]
+
+
+def test_bring_forward_propagates_focus_failure(monkeypatch):
+    window = WindowInfo(1, "Chrome", "chrome.exe", (0, 0, 800, 600), 0, False, False)
+    focus = Mock(return_value=False)
+    monkeypatch.setattr(apps, "focus", focus)
+    assert not tools._bring_forward(context([window]), ("chrome.exe",), timeout_s=0)
+    focus.assert_called_once_with(window)
 
 
 @pytest.mark.parametrize(("mode", "verified"), [("value", True), ("unicode", True), ("failed", False)])

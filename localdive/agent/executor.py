@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import re
 import time
+from contextlib import contextmanager
 
 from . import screen
 from .actions import POINTER
@@ -90,10 +91,29 @@ def _chord(codes: list[int]) -> None:
         key(code, flags=KEY_UP)
 
 
-def _send_keys(action: Action) -> None:
+@contextmanager
+def marking_injected_keys():
     global injecting_until
     injecting_until = float("inf")
     try:
+        yield
+    finally:
+        injecting_until = time.monotonic() + 0.3
+
+
+def tap_virtual_key(vk: int) -> None:
+    send_input = ctypes.windll.user32.SendInput
+    send_input.argtypes = (ctypes.c_uint, ctypes.POINTER(_IN), ctypes.c_int)
+    send_input.restype = ctypes.c_uint
+    inputs = (_IN * 2)(*(_IN(1, _U(ki=_KI(vk, 0, flags, 0, None))) for flags in (0, KEY_UP)))
+    with marking_injected_keys():
+        sent = send_input(len(inputs), inputs, ctypes.sizeof(_IN))
+        if sent == 1:
+            key(vk, flags=KEY_UP)
+
+
+def _send_keys(action: Action) -> None:
+    with marking_injected_keys():
         if action.kind == "hotkey":
             codes = [VK.get(k) or (ord(k.upper()) if len(k) == 1 and k.isalnum() else None) for k in action.keys]
             _chord([code for code in codes if code])
@@ -106,8 +126,6 @@ def _send_keys(action: Action) -> None:
                 sleep(0.012)
             if action.text.strip() and should_press_enter(action):
                 _chord([VK["enter"]])
-    finally:
-        injecting_until = time.monotonic() + 0.3
 
 
 def do(action: Action, screen_xy: tuple[int, int] | None) -> None:

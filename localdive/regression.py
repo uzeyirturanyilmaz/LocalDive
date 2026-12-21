@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import subprocess
+import tempfile
 import time
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from localdive.config import ROOT, load_settings
@@ -51,8 +55,11 @@ def check(task: dict, after: dict) -> bool:
         return any(p in {"spotify.exe", "spotify"} and ("billie eilish" in t or "billie eilish" in focused)
                    for t, p in title)
     if task_id == "notepad_text":
-        return (any(p in {"notepad.exe", "notepad"} or "notepad" in t or "not defteri" in t
-                    for t, p in title) and task["text"].casefold() in focused)
+        name = task.get("document_name")
+        hwnd = task.get("document_hwnd")
+        return bool(name and hwnd and any(
+            w.get("focused") and w.get("hwnd") == hwnd and _notepad_title(w, name) for w in windows
+        ) and after.get("document_text") == task["text"])
     if task_id == "incognito_site":
         on_youtube = _youtube_url(url) if url else (
             _youtube_url(focused.strip()) or any(_youtube_url(line) for line in focused.splitlines()))
@@ -61,6 +68,86 @@ def check(task: dict, after: dict) -> bool:
                    and (on_youtube or not url and "youtube.com" in t)
                    for t, p in title)
     return False
+
+
+def _notepad_title(window, name: str) -> bool:
+    return (window.get("process", "").casefold() == "notepad.exe"
+            and name.casefold() in window.get("title", "").casefold())
+
+
+def _notepad_foreground(name: str, hwnd: int | None = None):
+    from localdive.agent.world import list_windows
+
+    return next((w for w in list_windows() if w.focused and (hwnd is None or w.hwnd == hwnd)
+                 and _notepad_title(vars(w), name)), None)
+
+
+def _prepare_notepad(timeout: float = 8.0):
+    fd, path = tempfile.mkstemp(prefix="localdive_test_", suffix=".txt")
+    os.close(fd)
+    subprocess.Popen(["notepad.exe", path])
+    name = Path(path).name
+    deadline = time.monotonic() + timeout
+    while True:
+        if window := _notepad_foreground(name):
+            return name, window.hwnd
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        time.sleep(min(0.05, remaining))
+
+
+def _document_editor(root):
+    # Ignore hidden tabs and require exactly one visible editor under the verified window.
+    editors = []
+    pending = [root]
+    deadline = time.monotonic() + 1.2
+    while pending and time.monotonic() < deadline:
+        control = pending.pop()
+        if control.IsOffscreen:
+            continue
+        if control.ControlTypeName in {"EditControl", "DocumentControl"}:
+            editors.append(control)
+            continue
+        pending.extend(control.GetChildren())
+    return editors[0] if not pending and len(editors) == 1 else None
+
+
+def run_notepad_task(task: dict) -> dict:
+    """Exercise text entry on the disposable document without sending global keyboard input."""
+    start = time.monotonic()
+    steps, ok, skipped = 0, False, True
+    reason = "Yeni test belgesi Not Defteri'nin ön plan başlığında doğrulanamadı."
+    try:
+        if prepared := _prepare_notepad():
+            name, hwnd = prepared
+            from localdive.tools import keyboard
+            import uiautomation as auto
+
+            with auto.UIAutomationInitializerInThread():
+                editor = _document_editor(auto.ControlFromHandle(hwnd)) if _notepad_foreground(name, hwnd) else None
+                if editor is None:
+                    reason = "Test belgesinin düzenleyicisi doğrulanamadı."
+                else:
+                    current = lambda: _notepad_foreground(name, hwnd)
+                    value = editor.GetPattern(auto.PatternId.ValuePattern)
+                    if value is None or value.IsReadOnly or value.Value != "" or current() is None:
+                        reason = "Boş test belgesi güvenli yazma için doğrulanamadı."
+                    else:
+                        steps, skipped = 1, False
+                        written, reason, _ = keyboard.type_text(task["text"], lambda: current() is None,
+                                                               bound_document=(editor, auto))
+                        if written:
+                            window = current()
+                            ok = check(dict(task, document_name=name, document_hwnd=hwnd), {
+                                "windows": [vars(window)] if window else [], "document_text": value.Value,
+                            }) and current() is not None
+                            if not ok:
+                                reason = "Test belgesindeki metin doğrulanamadı."
+    except Exception as exc:
+        reason = f"Not Defteri test belgesi kullanılamadı ({exc})"
+    return {"id": task["id"], "ok": ok, "skipped": skipped, "reason": reason,
+            "steps": steps, "total_s": time.monotonic() - start, "run_id": None}
 
 
 def _observe() -> dict:
@@ -112,6 +199,7 @@ class _Events:
 
 def run_all(llm, settings, store=None, only=None, *, observe=None) -> list[dict]:
     from localdive.agent.loop import Agent
+    from localdive.agent.types import Action, RunResult, StepRecord
 
     events = _Events()
     agent = Agent(llm, settings, events)
@@ -126,6 +214,16 @@ def run_all(llm, settings, store=None, only=None, *, observe=None) -> list[dict]
             if only is not None and task["id"] != only:
                 continue
             command = task["command"]
+            if task["id"] == "notepad_text":
+                row = run_notepad_task(task)
+                if not row["skipped"]:
+                    status = "executed" if row["ok"] else "failed"
+                    step = StepRecord(1, "", Action("type", text=task["text"]), status, row["reason"],
+                                      row["total_s"] * 1000, None, 0)
+                    result = RunResult(row["ok"], row["reason"], command, [step], [command], row["total_s"])
+                    row["run_id"] = store.record_run(command, result)
+                rows.append(row)
+                continue
             result = agent.run(command, command)
             if result.ok:
                 try:
@@ -147,7 +245,7 @@ def run_all(llm, settings, store=None, only=None, *, observe=None) -> list[dict]
 
     print(f"{'Görev':<18} {'Sonuç':<10} {'Adım':>4} {'Süre (sn)':>9}  Açıklama")
     for row in rows:
-        status = "Geçti" if row["ok"] else "Başarısız"
+        status = "Atlandı" if row.get("skipped") else "Geçti" if row["ok"] else "Başarısız"
         print(f"{row['id']:<18} {status:<10} {row['steps']:>4} {row['total_s']:>9.2f}  {row['reason']}")
     return rows
 
