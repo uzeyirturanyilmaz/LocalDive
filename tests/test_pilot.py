@@ -47,9 +47,13 @@ class Input:
 class Model:
     def __init__(self, script):
         self.script = iter(script)
+        self.looks, self.verdicts = [], []
         self.prompts = []
 
     def chat(self, messages, **kwargs):
+        if "Everything that was really done" in messages[-1]["content"][-1]["text"]:
+            self.looks.append(messages)
+            return self.verdicts.pop(0) if self.verdicts else ('{"complete": true, "why": ""}', {})
         self.prompts.append(messages)
         return next(self.script), {}
 
@@ -189,3 +193,21 @@ def test_stop_cancels_model_and_releases_held_keys():
     assert not agent.hands.held_keys and cancelled.wait(1)
     thread.join(1)
     assert result[0].reason == "Kullanıcı durdurdu"
+
+
+def test_fresh_second_look_sends_the_model_back_once():
+    hit = Element(1, "taslak.txt", "ListItem", (10, 10, 40, 40))
+    agent = pilot(["RightClick()", "Finished()", "Click()", "Finished()"], hit_test=lambda *_: hit)
+    agent.llm.verdicts = [('<think>menu open</think>{"complete": false, "why": "Bağlam menüsü açık, ad değişmedi."}', {})]
+    assert agent.run("adını final yap").ok
+    assert len(agent.llm.looks) == 1  # never argues for ever
+    look = agent.llm.looks[0][-1]["content"][-1]["text"]
+    assert "Sağ tıkla · taslak.txt" in look and len(agent.llm.looks[0]) == 1
+    assert "ad değişmedi" in agent.llm.feedback(2)
+    assert "click" in str(agent.hands.actions[-1])
+
+
+def test_unusable_second_look_does_not_block_the_end():
+    agent = pilot(["Click()", "Finished()"])
+    agent.llm.verdicts = [("hmm", {})]
+    assert agent.run("Tıkla").ok

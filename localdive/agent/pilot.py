@@ -335,10 +335,36 @@ class Pilot(RunControl):
         except OSError:
             pass
 
+    def _second_look(self, command, records):
+        """A fresh look when the model says it is done. It gets no history: once the model had planned a rename
+        it "saw" the new name on the screen although only the context menu was open."""
+        frame = self._frame()
+        did = "\n".join(f"- {LABELS.get(r.action.kind, r.action.kind)}"
+                        + (f" · {r.action.target}" if r.action.target else "")
+                        + (f": {r.action.text.strip()[:60]}" if r.action.text else "")
+                        + (f": {'+'.join(r.action.keys)}" if r.action.keys else "")
+                        for r in records if r.status in {"executed", "confirmed"})[-1500:]
+        text = (f"Task given by the user: {command.split(chr(10), 1)[0]}\n\nEverything that was really done:\n{did}\n\n"
+                "Look at the current Windows screen. Was the whole task done? Judge only by the actions listed and what is "
+                "visible. An open context menu, an unsaved form or a missing step means it is not done. A page may carry "
+                "another title than the user's word for it. Reply only with JSON: "
+                '{"complete": true or false, "why": "one short sentence in Turkish"}')
+        try:
+            asked = time.monotonic()
+            raw, _ = self._chat([{"role": "user", "content": [_image(frame, self.settings.role), {"type": "text", "text": text}]}],
+                                max_tokens=700, thinking=None, thinking_budget=400)
+            self._trace(told="second look", seconds=round(time.monotonic() - asked, 2), raw=raw, actions=[])
+            answer = json.loads(raw[raw.rindex("{"):raw.rindex("}") + 1])
+            return answer["complete"] is not False, str(answer.get("why") or "")
+        except _Stopped:
+            raise
+        except Exception:
+            return True, ""  # no usable second opinion: trust the first one
+
     def _drive(self, command, said, records, context):
         history, notes = [], []
         feedback, previous, repeated, invalid = "", None, 0, 0
-        refused = executed = asked_again = False
+        refused = executed = asked_again = second_look = False
         clicked = None
         for _ in range(self.settings.max_steps):
             self._ready()
@@ -379,6 +405,14 @@ class Pilot(RunControl):
             if terminal is not None:
                 if terminal.kind == "fail":
                     return False, terminal.text
+                if not refused and executed and not second_look:
+                    second_look = True
+                    self._settle()
+                    complete, seen = self._second_look(command, records)
+                    if not complete:
+                        feedback = (f"Bağımsız kontrol görevin bitmediğini söylüyor: {seen}\n"
+                                    "Ekrana yeniden bak. Eksik varsa tamamla, gerçekten bittiyse yeniden Finished de.")
+                        continue
                 if not refused and executed:
                     return True, terminal.text or "Görev tamamlandı."
                 if asked_again:
