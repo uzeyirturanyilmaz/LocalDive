@@ -28,6 +28,7 @@ TONES = ["#cedbea", "#63f5d3", "#aabaff", "#64f1d2", "#ffce83", "#c7d3e5", "#ced
 
 OVERLAY_W, OVERLAY_H = 560, 760
 FLY_W, FLY_H = 424, 640
+HOVER_REVEAL_S = 0.6  # rest the pointer this long on the hidden island's place to bring it back
 
 
 def make_app() -> QApplication:
@@ -104,6 +105,8 @@ class OverlayWindow(WebPanel):
         self._island = QRectF()
         self._asleep = False
         self._through = None
+        self._hover = False
+        self._hover_since = None
         self.place()
         self._hit = QTimer(self)
         self._hit.setInterval(20)
@@ -123,7 +126,8 @@ class OverlayWindow(WebPanel):
         self._hit.start()
 
     def set_island_rect(self, x: float, y: float, w: float, h: float, asleep: bool) -> None:
-        self._island = QRectF(x, y, w, h)
+        if not asleep:  # while hidden keep the last visible box: that is where hovering reveals it
+            self._island = QRectF(x, y, w, h)
         self._asleep = asleep
 
     def _apply_through(self, on: bool) -> None:
@@ -131,12 +135,28 @@ class OverlayWindow(WebPanel):
             self._through = on
             winapi.set_click_through(int(self.winId()), on)
 
+    def _track_hover(self, pos: QPointF) -> None:
+        zone = QRectF(self._island)
+        zone.setTop(0)  # include the gap up to the screen edge
+        if self._island.isEmpty() or not zone.contains(pos):
+            self._hover_since = None
+            hover = False
+        else:
+            now = time.monotonic()
+            if self._hover_since is None:
+                self._hover_since = now
+            hover = not self._asleep or now - self._hover_since >= HOVER_REVEAL_S
+        if hover != self._hover:
+            self._hover = hover
+            self.post({"type": "ui_hover", "on": hover})
+
     def _hit_test(self) -> None:
+        pos = QPointF(self.mapFromGlobal(QCursor.pos()))
+        self._track_hover(pos)
         if self._asleep or self._island.isEmpty():
             self._apply_through(True)
             return
-        pos = self.mapFromGlobal(QCursor.pos())
-        inside = self._island.adjusted(-2, -2, 2, 2).contains(QPointF(pos))
+        inside = self._island.adjusted(-2, -2, 2, 2).contains(pos)
         if not inside and self._through is False and QGuiApplication.mouseButtons() != Qt.NoButton:
             return  # keep an ongoing press/drag inside the island
         self._apply_through(not inside)

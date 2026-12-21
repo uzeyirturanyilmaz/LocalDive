@@ -124,7 +124,7 @@ const names=['Boşta','Dinliyor','Düşünüyor','Uyguluyor','Onay bekliyor','Du
 const CFG={idle:10000,mini:4000}
 const S={state:undefined,prior:3,command:'',transcript:'',reply:'',intent:'',plan:[],current:0,action:'',gaze:'',confirm:null,connected:true,note:'',noteT:0,hidden:false}
 const bar=$('island'),input=$('input'),head=$('head')
-let collapsed=true,expandedByUser=false,miniTimer,idleTimer,interval,asleep=false
+let collapsed=true,expandedByUser=false,miniTimer,idleTimer,interval,asleep=false,hovering=false
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
 $('chev').innerHTML=icon('down')
 
@@ -166,7 +166,7 @@ function sleep(value){
 }
 function scheduleIdle(){
  clearTimeout(idleTimer)
- if(S.state===0&&!asleep)idleTimer=setTimeout(()=>sleep(true),CFG.idle)
+ if(S.state===0&&!asleep&&!hovering)idleTimer=setTimeout(()=>sleep(true),CFG.idle)
 }
 function expand(value){
  clearTimeout(miniTimer)
@@ -384,6 +384,11 @@ LD.handler=m=>{
  case 'ui_conn':
   S.connected=!!m.connected
   if(S.state===0)update()
+  break
+ case 'ui_hover':
+  hovering=!!m.on
+  if(hovering&&S.state===0)sleep(false)
+  scheduleIdle()
   break
  case 'ui_config':
   if(m.idle_hide_s)CFG.idle=m.idle_hide_s*1000

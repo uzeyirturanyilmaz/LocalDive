@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("PySide6")
-from PySide6.QtCore import QEventLoop, QTimer, QUrl  # noqa: E402
+from PySide6.QtCore import QEventLoop, QPoint, QTimer, QUrl  # noqa: E402
 from PySide6.QtWebEngineCore import QWebEnginePage  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -248,8 +248,50 @@ def test_mini_and_idle_timers_follow_user_interaction():
     assert _js(page, "LD.debug().asleep") is False
     _js(page, "advance(1); 0")
     assert _js(page, "LD.debug().asleep") is True
+
+    # hovering brings the hidden island back and keeps it until the pointer leaves
+    _apply(page, {"type": "ui_hover", "on": True})
+    _js(page, "advance(60000); 0")
+    assert _js(page, "LD.debug().asleep") is False
+    _apply(page, {"type": "ui_hover", "on": False})
+    _js(page, "advance(9999); 0")
+    assert _js(page, "LD.debug().asleep") is False
+    _js(page, "advance(1); 0")
+    assert _js(page, "LD.debug().asleep") is True
+
     _apply(page, {"type": "state", "state": "dinliyor"})
     assert _js(page, "!LD.debug().asleep && LD.debug().collapsed") is True
+
+
+def test_hidden_island_reveals_after_pointer_rests(monkeypatch):
+    _app()
+    from localdive.ui import app as ui
+    window = ui.OverlayWindow(exclude=False)
+    posted, clock, cursor = [], [0.0], [QPoint(280, 0)]
+    monkeypatch.setattr(window, "post", posted.append)
+    monkeypatch.setattr(ui.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ui.QCursor, "pos", lambda: window.mapToGlobal(cursor[0]))
+
+    def at(t, x, y):
+        clock[0], cursor[0] = t, QPoint(x, y)
+        window._hit_test()
+
+    window.set_island_rect(180, 10, 200, 46, False)
+    window.set_island_rect(180, -92, 200, 46, True)
+    at(0.0, 280, 0)
+    at(0.5, 280, 20)
+    at(0.55, 280, 300)  # only passing by
+    at(0.6, 280, 20)
+    at(1.1, 280, 20)
+    assert posted == []
+    assert window._through is True
+    at(1.25, 280, 20)
+    assert posted == [{"type": "ui_hover", "on": True}]
+    window.set_island_rect(180, 10, 200, 46, False)
+    at(1.3, 280, 20)
+    assert window._through is False
+    at(1.4, 280, 300)
+    assert posted[1:] == [{"type": "ui_hover", "on": False}]
 
 
 def test_overlay_stop_button():
