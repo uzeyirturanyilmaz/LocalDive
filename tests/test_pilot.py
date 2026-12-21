@@ -77,7 +77,7 @@ def pilot(script, **kwargs):
     agent = Pilot(Model(script), Settings(max_steps=12), events, world, input_device=device,
                   hit_test=kwargs.pop("hit_test", lambda *point: None), focused=lambda: None,
                   is_dialog=lambda: False, cursor_pos=lambda: (0, 0), **kwargs)
-    agent._settle = lambda: None
+    agent._settle = lambda **kwargs: None
     return agent
 
 
@@ -108,7 +108,6 @@ def test_sequence_refusal_reaches_model_and_stops_remaining_children():
     assert len(agent.hands.actions) == 1 and agent.hands.actions[0][1] == (320, 180)
     assert [s.status for s in result.steps] == ["executed", "blocked"]
     assert "Yasak kısayol" in agent.llm.feedback(1)
-    assert "Ekranda hiçbir şey değişmedi" in agent.llm.feedback(1)
     assert "reddedildi" in agent.llm.feedback(2)
     assert agent.events.events[-1][1]["reason"] == result.reason
 
@@ -137,7 +136,7 @@ def test_notes_first_context_and_history_images():
     assert [m["content"] for m in agent.llm.prompts[-1] if m["role"] == "assistant"] == script[:-1]
     pictures = [part["image_url"]["url"] for msg in agent.llm.prompts[-1]
                 if isinstance(msg["content"], list) for part in msg["content"] if part["type"] == "image_url"]
-    assert len(pictures) == 3
+    assert len(pictures) == 5
     assert all(Image.open(io.BytesIO(base64.b64decode(pic.split(",")[1]))).size == (321, 181) for pic in pictures)
 
 
@@ -217,3 +216,56 @@ def test_technical_element_names_are_left_out():
     from localdive.agent.pilot import _plain_name
     assert [_plain_name(n) for n in ("DesktopWindowXamlSource", "CoreInput", "PopupHost")] == ["", "", ""]
     assert all(_plain_name(n) == n for n in ("Yeni", "Hesap Makinesi", "YouTube Ana Sayfası", "KARTAL-472", "taslak.txt", "OK"))
+
+
+def test_conversation_only_grows_until_old_pictures_leave_together():
+    agent = pilot(["Click()"] * 9 + ["Finished()"])
+    colours = iter(range(1, 200))
+    agent.hands.on_action = lambda: setattr(agent.world, "frame", Image.new("RGB", (321, 181), (next(colours) * 97 % 256,) * 3))
+    assert agent.run("Bir görev\n(Possible meaning, in case speech recognition misheard a word: Do it)").ok
+    prompts = agent.llm.prompts
+    grown = [prompts[i + 1][:len(prompts[i])] == prompts[i] for i in range(len(prompts) - 1)]
+    assert grown.count(False) == 1  # one clean-up in ten steps, otherwise an exact continuation
+
+    def pictures(messages):
+        return sum(part["type"] == "image_url" for m in messages if isinstance(m["content"], list) for part in m["content"])
+    assert max(map(pictures, prompts)) == 6 and min(map(pictures, prompts[2:])) == 3
+    assert "Do it" not in prompts[0][0]["content"] and "Do it" in prompts[0][2]["content"][0]["text"]
+
+
+def test_screen_that_changes_before_the_first_word_is_looked_at_again():
+    agent = pilot(["Click()", "Finished()"])
+    chat, looked = agent.llm.chat, []
+
+    def late(messages, *, cancel=None, on_text=None, **kwargs):
+        looked.append(messages)
+        if len(looked) == 1:
+            agent.world.frame = Image.new("RGB", (321, 181), "white")
+            assert cancel.wait(2)
+            raise RuntimeError("cancelled")
+        return chat(messages, **kwargs)
+
+    agent.llm.chat = late
+    assert agent.run("Tıkla").ok
+    assert len(agent.hands.actions) == 1 and len(agent.llm.prompts) == 2
+
+
+def test_warm_start_uses_the_picture_the_server_has_already_read():
+    agent = pilot(["Click()", "Finished()"])
+    agent.llm.remote = True
+    chat, warmed = agent.llm.chat, []
+
+    def spy(messages, **kwargs):
+        if kwargs.get("own_connection"):
+            warmed.append(messages)
+            return "", {}
+        return chat(messages, **kwargs)
+
+    agent.llm.chat = spy
+    agent.warm("Tıkla")
+    assert agent.run("Tıkla\n(Possible meaning, in case speech recognition misheard a word: Click)").ok
+    assert agent.llm.prompts[0][:2] == warmed[0]
+    agent.warm("Merhaba")
+    cancel = agent._warm[2]
+    agent.cool()
+    assert cancel.is_set() and agent._warm is None

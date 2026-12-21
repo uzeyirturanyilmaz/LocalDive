@@ -20,6 +20,10 @@ COMMAND, CONFIRM_ANSWER, STOP, PAUSE, RESUME, SET_MODEL = (
 STOP_PHRASES = ("dur", "localdive dur", "lokal dive dur", "hey localdive dur", "stop")
 
 
+# joins the user's own words and what the router thinks they meant (service -> agent)
+HINT = "\n(Possible meaning, in case speech recognition misheard a word: "
+
+
 def dumps(msg: dict) -> str:
     return json.dumps(msg, ensure_ascii=False)
 

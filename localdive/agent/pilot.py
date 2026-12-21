@@ -1,8 +1,6 @@
 """Screenshot-driven UI-Venus agent with checked mouse and keyboard actions."""
 from __future__ import annotations
 
-import base64
-import io
 import json
 import math
 import re
@@ -15,6 +13,8 @@ from .loop import RunControl, STOPPED, _Stopped
 from .types import RunResult, StepRecord
 from .world import World
 from ..motion import travel_s
+from ..protocol import HINT
+from ..wire import jpeg_url
 
 WALL_CLOCK_S = 3600
 DECLINED = "Onay verilmedi; durdum."
@@ -43,6 +43,9 @@ POINT = re.compile(rf"{BOX}|\bx\s*=\s*([0-9]{{1,3}})\s*,\s*y\s*=\s*([0-9]{{1,3}}
 ACTION_BOX = re.compile(rf"\s*(?:Sequence\(\s*actions\s*=\s*[\[(]\s*)?"
                         rf"(?:{'|'.join(venus.POINTER)})\(\s*box\s*=\s*{BOX}")
 GAZE_INTERVAL = 0.1
+KEEP_PICTURES, MAX_PICTURES = 2, 6  # past screenshots left after a clean-up; most in one request
+MAX_TOKENS = 22000
+LATE_LOOKS = 2  # times per step that a screen which changed after all is looked at again
 
 
 def _pair(match):
@@ -67,39 +70,45 @@ def _pixel(frame, x, y):
     return round(x * (frame.width - 1) / 999), round(y * (frame.height - 1) / 999)
 
 
-def _image(frame, role):
-    buf = io.BytesIO()
-    frame.convert("RGB").save(buf, "JPEG", quality=92 if role == "local" else 85, subsampling=0)
-    return {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,"
-            + base64.b64encode(buf.getvalue()).decode("ascii")}}
+def _image(frame):
+    return {"type": "image_url", "image_url": {"url": jpeg_url(frame, 92)}}
 
 
-def _messages(command, history, current, feedback, notes, context, vision_tokens):
-    system = venus.SYSTEM_PROMPT.replace("{user_task}", command)
-    out = [{"role": "system", "content": system}]
-    body = "\n".join(filter(None, [
+def _body(feedback="", notes=(), context=""):
+    return "\n".join(filter(None, [
         "Notes so far:\n" + "\n".join(notes) if notes else "",
         "Last action: " + feedback if feedback else "",
-        context if not history else "",
-    ]))
-    # Estimate vision tokens separately from the JPEG transport bytes.
-    budget = 4 * (24000 - vision_tokens * (1 + min(len(history), 2)))
-    size = len(system) + len(body) + sum(len(raw) + len(turn_text) for raw, _, turn_text in history)
-    for i, (raw, image, turn_text) in enumerate(history):
-        if size > budget and i < len(history) - 2:
-            def last_sentence(match):
-                sentence = re.split(r"(?<=[.!?])\s+|\n+", match[2].strip())[-1]
-                return match[1] + sentence + match[3]
+        context,
+    ])) or "Current screenshot."
 
-            shortened = THOUGHT.sub(last_sentence, raw)
-            size -= len(raw) - len(shortened)
-            raw = shortened
-        content = [{"type": "text", "text": turn_text or "Earlier screenshot omitted."}]
-        if image is not None:
-            content.insert(0, image)
-        out.extend(({"role": "user", "content": content}, {"role": "assistant", "content": raw}))
-    out.append({"role": "user", "content": [current, {"type": "text", "text": body or "Current screenshot."}]})
+
+def _messages(command, history, image, body):
+    """The conversation. Everything before the new screenshot stays exactly as it was sent before: the server then
+    continues from its cache and reads only the new picture (1 s instead of 3-4 s)."""
+    task, mark, hint = command.partition(HINT)
+    out = [{"role": "system", "content": venus.SYSTEM_PROMPT.replace("{user_task}", task)}]
+    for i, (raw, picture, text) in enumerate([*history, (None, image, body)]):
+        out.append({"role": "user", "content": [*([picture] if picture is not None else []),
+                                                {"type": "text", "text": text}]})
+        if mark and i == 0:  # apart from the first screenshot, which was read before the hint was known
+            out.append({"role": "user", "content": [{"type": "text", "text": (mark + hint).strip()}]})
+        if raw is not None:
+            out.append({"role": "assistant", "content": raw})
     return out
+
+
+def _compact(history, vision_tokens):
+    """Old screenshots leave together, once in a while: every removal makes the server read the rest again."""
+    shown = [i for i, item in enumerate(history) if item[1] is not None]
+    size = len(venus.SYSTEM_PROMPT) + sum(len(raw) + len(text) for raw, _, text in history)
+    if len(shown) < MAX_PICTURES and size / 4 + vision_tokens * (len(shown) + 1) < MAX_TOKENS:
+        return
+    for i in shown[:-KEEP_PICTURES]:
+        history[i][1] = None
+    if size > 4 * (MAX_TOKENS - vision_tokens * (MAX_PICTURES - 1)):
+        for item in history[:-KEEP_PICTURES]:
+            item[0] = THOUGHT.sub(
+                lambda m: m[1] + re.split(r"(?<=[.!?])\s+|\n+", m[2].strip())[-1] + m[3], item[0])
 
 
 def _plain_name(name):
@@ -121,6 +130,10 @@ def _detail(action, name, focused):
     return name[:60]
 
 
+class _ScreenMoved(Exception):
+    """The screen changed before the model had said anything about the old picture."""
+
+
 class Pilot(RunControl):
     def __init__(self, llm, settings, events, world=None, confirm_timeout=None, *, input_device=None,
                  hit_test=None, focused=None, is_dialog=None, cursor_pos=None, trace_dir=None):
@@ -138,13 +151,58 @@ class Pilot(RunControl):
         self._gaze_last = None
         self._gaze_time = -math.inf
         self._arrive_at = -math.inf
+        self._warm = None
+        self._restless = False
 
     def begin_command(self):
         self._stop.clear()
         self._resume.set()
 
+    def _picture(self, frame):
+        picture = getattr(self.llm, "picture", None)
+        return picture(frame) if picture is not None else _image(frame)
+
+    def warm(self, command, context=""):
+        """The server reads the first screenshot while the router is still deciding what the command is."""
+        if self.world is None or not getattr(self.llm, "remote", False):
+            return
+        frame = self.world.snapshot().frame
+        if frame is None:
+            return
+        cancel = threading.Event()
+        messages = _messages(command, [], self._picture(frame), _body(context=context))
+
+        def read():
+            try:
+                self.llm.chat(messages, max_tokens=1, thinking=None, thinking_budget=1000, timeout=20, cancel=cancel,
+                              own_connection=True)
+            except Exception:
+                pass  # only a head start
+
+        thread = threading.Thread(target=read, daemon=True, name="pilot-warm")
+        self._warm = (frame, thread, cancel)
+        thread.start()
+
+    def cool(self):
+        """The command was not a task."""
+        warm, self._warm = self._warm, None
+        if warm is not None:
+            warm[2].set()
+
+    def _first_frame(self):
+        frame, warm, self._warm = self._frame(), self._warm, None
+        if warm is None:
+            return frame
+        seen, thread, cancel = warm
+        if screen.touched(seen, frame):
+            cancel.set()
+        while thread.is_alive():
+            self._wait(0.02)
+        return frame if cancel.is_set() else seen
+
     def stop(self):
         super().stop()
+        self.cool()
         self.hands.release()
 
     def close(self):
@@ -177,7 +235,23 @@ class Pilot(RunControl):
         except Exception:
             pass
 
-    def _gaze_chat(self, messages, frame):
+    def _gaze_chat(self, messages, frame, watch=False):
+        """watch: give up with _ScreenMoved when the screen changes before the first word of the answer."""
+        spoke, moved, cancel = threading.Event(), threading.Event(), threading.Event()
+
+        def look():
+            seen = frame
+            while not spoke.wait(0.06) and not self._stop.is_set():
+                now = self.world.snapshot().frame
+                if now is None or now is seen:
+                    continue
+                seen = now
+                if screen.touched(frame, now):
+                    if not spoke.is_set():
+                        moved.set()
+                        cancel.set()
+                    return
+
         pending = None
         previous = None
         phase = "think"
@@ -187,6 +261,7 @@ class Pilot(RunControl):
 
         def on_text(text):
             nonlocal previous, phase, certain, pending
+            spoke.set()
             if self._stop.is_set():
                 return
             point, current_phase = _gaze_point(text, partial=True)
@@ -203,7 +278,19 @@ class Pilot(RunControl):
                 self._emit_gaze(target, phase, certain)
                 previous, pending = point, None
 
-        result = self._chat(messages, max_tokens=2000, thinking=None, thinking_budget=1000, on_text=on_text)
+        if watch:
+            threading.Thread(target=look, daemon=True, name="pilot-watch").start()
+        try:
+            result = self._chat(messages, max_tokens=2000, thinking=None, thinking_budget=1000, on_text=on_text,
+                                **({"cancel": cancel} if watch else {}))
+        except _Stopped:
+            raise
+        except Exception:
+            if moved.is_set():
+                raise _ScreenMoved() from None
+            raise
+        finally:
+            spoke.set()
         # The final chunk may contain the box just after an earlier gaze update.
         # Publish that target before any step can use it.
         if pending is not None and pending[1] == "act":
@@ -219,9 +306,13 @@ class Pilot(RunControl):
             self._wait(0.05)
         return frame
 
-    def _settle(self):
+    def _settle(self, between=False):
+        """Wait until the screen is still. between: the next action of a sequence follows, a glance is enough."""
+        if between:
+            self._wait(0.15)
+            return
         deadline = time.monotonic() + 2.5
-        self._wait(0.25)
+        self._wait(0.15)
         last = self.world.snapshot().frame
         stable = time.monotonic()
         while time.monotonic() < deadline:
@@ -230,8 +321,10 @@ class Pilot(RunControl):
             if frame is None or last is None or screen.changed(last, frame, threshold=0.6):
                 stable = time.monotonic()
             last = frame
-            if time.monotonic() - stable >= 0.3:
-                break
+            if time.monotonic() - stable >= 0.2:
+                self._restless = False
+                return
+        self._restless = True  # a video, an animation: never still
 
     def _review(self, action, said, point, previous_click):
         snap = self.world.snapshot()
@@ -328,8 +421,9 @@ class Pilot(RunControl):
                             self.events.emit("ring", x=point[0], y=point[1], label=label)
                         except Exception:
                             pass
-                    self._settle()
-                    moved = screen.touched(before, self._frame())
+                    more = i < len(actions) - 1 and action.kind != "drag"
+                    self._settle(between=more)
+                    moved = True if more else screen.touched(before, self._frame())
                     if completed is False:
                         status, reason = "blocked", "Hedef pencere değişti. Eylem tamamlanmadı."
                     else:
@@ -388,7 +482,7 @@ class Pilot(RunControl):
                 '{"complete": true or false, "why": "one short sentence in Turkish"}')
         try:
             asked = time.monotonic()
-            raw, _ = self._chat([{"role": "user", "content": [_image(frame, self.settings.role), {"type": "text", "text": text}]}],
+            raw, _ = self._chat([{"role": "user", "content": [self._picture(frame), {"type": "text", "text": text}]}],
                                 max_tokens=700, thinking=None, thinking_budget=400)
             self._trace(told="second look", seconds=round(time.monotonic() - asked, 2), raw=raw, actions=[])
             answer = json.loads(raw[raw.rindex("{"):raw.rindex("}") + 1])
@@ -404,24 +498,31 @@ class Pilot(RunControl):
         refused = executed = asked_again = second_look = False
         summary = ""
         clicked = None
-        for _ in range(self.settings.max_steps):
+        looks = 0
+        for step in range(self.settings.max_steps):
             self._ready()
-            frame = self._frame()
+            frame = self._first_frame() if step == 0 else self._frame()
             foreground = _window_id(self.world.snapshot().foreground)
-            image = _image(frame, self.settings.role)
-            vision_tokens = max(1, frame.width * frame.height // (28 * 28))
-            messages = _messages(command, history, image, feedback, notes, context, vision_tokens)
+            image = self._picture(frame)
+            vision_tokens = max(1, frame.width * frame.height // (32 * 32))
+            _compact(history, vision_tokens)
+            body = _body(feedback, notes, "" if history else context)
+            messages = _messages(command, history, image, body)
             asked = time.monotonic()
-            raw, timings = self._gaze_chat(messages, frame)
+            try:
+                raw, timings = self._gaze_chat(messages, frame, watch=looks < LATE_LOOKS and not self._restless)
+            except _ScreenMoved:
+                looks += 1
+                self._trace(told="ekran sonradan değişti", seconds=round(time.monotonic() - asked, 2))
+                self._settle()
+                continue
+            looks = 0
             raw = venus.complete_thought(raw)
             actions = venus.parse(raw)
             self._trace(told=feedback, seconds=round(time.monotonic() - asked, 2), raw=raw,
                         actions=[a.kind for a in actions],
                         **{k: timings[k] for k in ("sent_kb", "first_s") if k in (timings or {})})
-            prior_text = feedback if history else context
-            history.append((raw, image, prior_text))
-            if len(history) > 2:
-                history[-3] = (history[-3][0], None, history[-3][2])
+            history.append([raw, image, body])
             if not actions:
                 invalid += 1
                 feedback = "Yanıt geçerli bir eylem değildi. Tek bir geçerli <action> yaz."

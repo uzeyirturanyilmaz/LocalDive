@@ -483,9 +483,14 @@ class Service:
                 routing_context["engine"] = "pilot"
             else:
                 routing_context["default_browser"] = _default_browser()
+            warm = getattr(self.agent, "warm", None) if self.settings.engine == "pilot" else None
+            if warm is not None:
+                warm(cmd, self._session_note(cmd))
             decision = route(cmd, self.llm, routing_context)
             if decision.intent == "task":
                 self._prev_command = cmd
+            elif warm is not None:
+                self.agent.cool()
             metrics.update(intent=decision.intent, t_route_done=time.monotonic())
             with self._lock:
                 if self._cancelled.is_set():
@@ -547,7 +552,7 @@ class Service:
         task = said_text
         hint = (decision.task_text or "").strip()
         if hint and hint.casefold().strip(" .") != said_text.casefold().strip(" ."):
-            task += f"\n(Possible meaning, in case speech recognition misheard a word: {hint})"
+            task += f"{P.HINT}{hint})"
         pilot = self.settings.engine == "pilot"
         calls = [] if pilot else decision.tool_calls
         if decision.creative:

@@ -6,10 +6,12 @@ import socket
 import subprocess
 import threading
 import time
+from collections import OrderedDict
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+from . import wire
 from .config import ROOT, Settings
 from .remote import (GatewayConnection, GatewayError, IMAGE_DATA, IMAGE_REF, LOADING, OFFLINE,
                      image_key, map_images)
@@ -17,7 +19,7 @@ from .remote import (GatewayConnection, GatewayError, IMAGE_DATA, IMAGE_REF, LOA
 DEFAULT_EXE = ROOT / "tools" / "llama.cpp" / "llama-server.exe"
 RESTARTING = "Model yeniden başlatılıyor"
 CREATE_NO_WINDOW = 0x08000000
-SENT_IMAGES = 6  # fewer than the gateway keeps, so a remembered image is normally still there
+SENT_IMAGES = 12  # fewer than the gateway keeps, so a remembered image is normally still there
 
 
 def nvidia_gpu() -> tuple[int, int]:
@@ -131,6 +133,8 @@ class LLM:
         self._chat_gateway = self._gateway()
         self._chat_cancel = None
         self._sent_images: list[str] = []  # newest last
+        self._frames: OrderedDict = OrderedDict()  # key -> screenshot, for the messages still in use
+        self._picture_lock = threading.Lock()  # one chat with pictures at a time: the next may build on its frames
 
     def _gateway(self):
         return GatewayConnection(self.base_url, local_token=self.settings.role == "host")
@@ -206,11 +210,71 @@ class LLM:
         finally:
             conn.close()
 
-    def _remote_chat(self, body, timeout, cancel, read_stream):
+    def picture(self, frame) -> dict:
+        """A message part for a screenshot. Towards the gateway it is only a name; _remote_chat sends what is new."""
+        if self.remote and self.settings.role == "client" and self._health.get("frames"):
+            key = wire.frame_key(frame)
+            self._frames[key] = frame
+            self._frames.move_to_end(key)
+            while len(self._frames) > SENT_IMAGES + 4:
+                self._frames.popitem(last=False)
+            url = IMAGE_REF + key
+        else:
+            url = wire.jpeg_url(frame, 85 if self.settings.role == "client" else 92)
+        return {"type": "image_url", "image_url": {"url": url}}
+
+    def _frames_chat(self, body, keys, timeout, cancel, read_stream, own_connection):
+        sent = 0
+        for attempt in range(2):
+            packed = []
+            for key in keys:
+                if key in self._sent_images:
+                    continue
+                base = next((k for k in reversed(self._sent_images) if k in self._frames), None)
+                packed.append(wire.pack_frame(key, self._frames[key], (base, self._frames[base]) if base else None))
+                self._sent_images.append(key)
+            encoded = wire.pack(body, packed)
+            sent += len(encoded)
+            try:
+                data = self._persistent_chat(encoded, timeout, cancel, read_stream, wire.CONTENT_TYPE, own_connection)
+            except LLMError as exc:
+                self._sent_images = []  # what has arrived is not known: send everything the next time
+                if attempt or not getattr(exc.__cause__, "missing_images", False):
+                    raise
+                continue
+            self._sent_images = ([k for k in self._sent_images if k not in keys] + keys)[-SENT_IMAGES:]
+            return data, sent
+
+    def _remote_chat(self, body, timeout, cancel, read_stream, own_connection=False):
+        keys = []
+
+        def note(url):
+            if url.startswith(IMAGE_REF) and url[len(IMAGE_REF):] not in keys:
+                keys.append(url[len(IMAGE_REF):])
+            return url
+
+        map_images(body["messages"], note)
+        if not keys:
+            return self._url_chat(body, timeout, cancel, read_stream, own_connection)
+        while not self._picture_lock.acquire(timeout=0.05):
+            if self._stopped or cancel is not None and cancel.is_set():
+                raise LLMError(OFFLINE)
+        try:
+            if self._health.get("frames"):
+                return self._frames_chat(body, keys, timeout, cancel, read_stream, own_connection)
+            # The gateway was replaced by an older one in the middle of a task.
+            full = map_images(body["messages"], lambda url: wire.jpeg_url(self._frames[url[len(IMAGE_REF):]], 85)
+                              if url.startswith(IMAGE_REF) else url)
+            return self._url_chat({**body, "messages": full}, timeout, cancel, read_stream, own_connection)
+        finally:
+            self._picture_lock.release()
+
+    def _url_chat(self, body, timeout, cancel, read_stream, own_connection):
+        options = {"own_connection": True} if own_connection else {}
         """Each screenshot crosses the network once; later steps name it by its hash."""
         if not self._health.get("image_refs"):
             encoded = json.dumps(body).encode("utf-8")
-            return self._persistent_chat(encoded, timeout, cancel, read_stream), len(encoded)
+            return self._persistent_chat(encoded, timeout, cancel, read_stream, **options), len(encoded)
         known, used = set(self._sent_images), []
 
         def shorten(url):
@@ -222,7 +286,7 @@ class LLM:
         encoded = json.dumps({**body, "messages": map_images(body["messages"], shorten)}).encode("utf-8")
         sent = len(encoded)
         try:
-            data = self._persistent_chat(encoded, timeout, cancel, read_stream)
+            data = self._persistent_chat(encoded, timeout, cancel, read_stream, **options)
         except LLMError as exc:
             if not getattr(exc.__cause__, "missing_images", False):
                 raise
@@ -230,13 +294,23 @@ class LLM:
             self._sent_images = []
             encoded = json.dumps(body).encode("utf-8")
             sent += len(encoded)
-            data = self._persistent_chat(encoded, timeout, cancel, read_stream)
+            data = self._persistent_chat(encoded, timeout, cancel, read_stream, **options)
         self._sent_images = ([key for key in self._sent_images if key not in used]
                              + list(dict.fromkeys(used)))[-SENT_IMAGES:]
         return data, sent
 
-    def _persistent_chat(self, body, timeout, cancel, read_stream=None):
+    def _persistent_chat(self, body, timeout, cancel, read_stream=None, content_type="application/json",
+                         own_connection=False):
         cancel = cancel if cancel is not None else threading.Event()
+        if own_connection:  # beside the main conversation
+            conn = self._gateway()
+            try:
+                return conn.request("/v1/chat/completions", body=body, content_type=content_type, timeout=timeout,
+                                    cancel=cancel)
+            except GatewayError as exc:
+                raise LLMError(str(exc)) from exc
+            finally:
+                conn.close()
         with self._chat_condition:
             while self._chat_cancel is not None and not self._chat_cancel.is_set():
                 if cancel.is_set() or self._stopped:
@@ -251,6 +325,8 @@ class LLM:
             self._chat_cancel = cancel
         try:
             options = {"read_stream": read_stream} if read_stream is not None else {}
+            if content_type != "application/json":
+                options["content_type"] = content_type
             return conn.request("/v1/chat/completions", body=body, timeout=timeout, cancel=cancel, **options)
         except GatewayError as exc:
             raise LLMError(str(exc)) from exc
@@ -398,7 +474,7 @@ class LLM:
     def chat(self, messages: list[dict], schema: dict | None = None, max_tokens: int = 256,
              timeout: float = 120, temperature: float = 0.0,
              *, cancel: threading.Event | None = None, thinking: bool | None = False, thinking_budget: int | None = None,
-             on_text=None) -> tuple[str, dict]:
+             on_text=None, own_connection=False) -> tuple[str, dict]:
         if not self.external and (self._restarting or not self._alive()):
             self._restart_in_background()
             raise LLMError(RESTARTING)
@@ -429,7 +505,7 @@ class LLM:
             if self.remote:
                 if error := self.remote_error():
                     raise LLMError(error)
-                data, sent = self._remote_chat(body, timeout, cancel, read_stream)
+                data, sent = self._remote_chat(body, timeout, cancel, read_stream, own_connection)
             elif read_stream is not None:
                 data = self._persistent_chat(json.dumps(body).encode("utf-8"), timeout, cancel, read_stream)
             elif cancel is not None:

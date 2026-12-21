@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 
 from .app import kill_on_close_job, single_instance
+from . import wire
 from .config import ROOT, load_settings
 from .llm import LLM, nvidia_gpu
 from .remote import IMAGE_DATA, IMAGE_REF, LOADING, TOKEN_PATH, _GatewayResponse, image_key, map_images
@@ -35,8 +36,9 @@ CHAT_LIMIT = 64 * 1024**2
 ASR_LIMIT = 4 * 1024**2
 BAD_INPUT = "Geçersiz istek"
 LOAD_ERROR = "Model yüklenemedi"
-IMAGE_COUNT = 12
-IMAGE_BYTES = 24 * 1024**2
+IMAGE_COUNT = 24
+IMAGE_BYTES = 48 * 1024**2
+FRAME_COUNT = 6  # decoded screenshots kept so that the next one can be sent as a change
 try:
     VERSION = version("localdive")
 except PackageNotFoundError:
@@ -59,6 +61,7 @@ class ImageCache:
     def __init__(self, count=IMAGE_COUNT, size=IMAGE_BYTES):
         self.count, self.size = count, size
         self._images = OrderedDict()
+        self._frames = OrderedDict()
         self._lock = threading.Lock()
 
     def expand(self, messages):
@@ -89,9 +92,31 @@ class ImageCache:
                 while len(self._images) > self.count or sum(map(len, self._images.values())) > self.size:
                     self._images.popitem(last=False)
 
+    def add(self, frames):
+        for head, blobs in frames:
+            key, base = head.get("key"), head.get("base")
+            if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key):
+                raise RequestError(400, BAD_INPUT)
+            with self._lock:
+                old = self._frames.get(base) if base is not None else None
+            if base is not None and old is None:
+                raise MissingImages()
+            try:
+                frame = wire.build(head, blobs, old)
+            except wire.WireError as exc:
+                raise RequestError(400, BAD_INPUT) from exc
+            url = wire.jpeg_url(frame, 95)
+            with self._lock:
+                self._frames[key], self._images[key] = frame, url
+                self._frames.move_to_end(key)
+                self._images.move_to_end(key)
+                while len(self._frames) > FRAME_COUNT:
+                    self._frames.popitem(last=False)
+
     def clear(self):
         with self._lock:
             self._images.clear()
+            self._frames.clear()
 
 
 class ModelHost:
@@ -122,7 +147,7 @@ class ModelHost:
                 "app": "LocalDive", "version": VERSION, "models": self._state,
                 "model": self.settings.model, "available": list(self.settings.models),
                 "error": LOAD_ERROR if self._state == "error" else "",
-                "image_refs": True,
+                "image_refs": True, "frames": 1,
                 "gpu_used_mb": self._gpu[0], "gpu_total_mb": self._gpu[1],
             }
 
@@ -409,14 +434,21 @@ class Handler(BaseHTTPRequestHandler):
             started = time.monotonic()
             body = self._body(CHAT_LIMIT)
             received, size = time.monotonic(), len(body)
-            data = json.loads(body)
+            if packed := self.headers.get("Content-Type") == wire.CONTENT_TYPE:
+                data, frames = wire.unpack(body)
+            else:
+                data = json.loads(body)
             if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
                 raise RequestError(400, BAD_INPUT)
             if any(not isinstance(message, dict) or not isinstance(message.get("role"), str)
                    for message in data["messages"]):
                 raise RequestError(400, BAD_INPUT)
+            if packed:
+                host.images.add(frames)
             data["messages"], new, reused = host.images.expand(data["messages"])
-            if reused:
+            if packed:
+                new, reused = len(frames), reused - len(frames)
+            if packed or reused:
                 body = json.dumps(data).encode("utf-8")
             with host.request(self._disconnected):
                 asked = time.monotonic()

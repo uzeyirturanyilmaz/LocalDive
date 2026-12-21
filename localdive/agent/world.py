@@ -145,7 +145,7 @@ def list_windows(own_pid_ok: bool = True) -> list[WindowInfo]:
 
 
 class World:
-    def __init__(self, fps: int = 10, window_poll_s: float = 0.25, element_poll_s: float = 1.0,
+    def __init__(self, fps: int = 20, window_poll_s: float = 0.25, element_poll_s: float = 1.0,
                  want_elements: bool = True):
         self.fps, self.window_poll_s, self.element_poll_s = fps, window_poll_s, element_poll_s
         self.want_elements = want_elements
