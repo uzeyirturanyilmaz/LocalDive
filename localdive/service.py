@@ -9,6 +9,7 @@ import re
 import sys
 import threading
 import time
+from functools import partial
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
@@ -32,6 +33,11 @@ LISTEN_WINDOW_S = 8.0
 CONTINUE_S = 2.5
 STOPPED_TEXT = "Kullanıcı durdurdu"
 SESSION_SIZE = 8
+# Words that point back at an earlier command; without one the pilot gets no history (it mistook old commands and
+# recipes for steps it had just done and thought for 19 s).
+REFERENCE = re.compile(r"\b(?:onu|onun|ona|onlar\w*|bunu|bunun|buna|bunlar\w*|şunu|aynı\w*|tekrar\w*|yine|önceki\w*|demin\w*|az önce|"
+                       r"sonraki\w*|diğer\w*|öbür\w*|devam|ikinci\w*|üçüncü\w*|dördüncü\w*|sonuncu\w*|"
+                       r"it|that|them|those|same|again|previous|last|next|other|second|third|continue)\b", re.I)
 BROWSERS = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "chromium"}
 BROWSER_SITES = {"youtube": "youtube.com", "gmail": "mail.google.com", "spotify": "spotify.com"}
 
@@ -510,8 +516,8 @@ class Service:
             pass
         self._session.append(f"{time.strftime('%H:%M')} \"{cmd[:120]}\" → {outcome[:140]}{front}")
 
-    def _session_note(self) -> str:
-        if not self._session:
+    def _session_note(self, command: str | None = None) -> str:
+        if not self._session or (command is not None and not REFERENCE.search(command)):
             return ""
         return ("\nRecent commands in this session (oldest first; use them to understand references like "
                 "'the third one', 'that', 'the same'):\n- " + "\n- ".join(self._session))
@@ -592,7 +598,7 @@ class Service:
                 log.exception("Araç çalıştırılamadı")
         if not self._cancelled.is_set():
             if self.store is None:
-                note = self._session_note()
+                note = self._session_note(said_text if pilot else None)
                 result = self.agent.run(task, said_text, extra_context=note) if note or pilot else self.agent.run(task, said_text)
             else:
                 result = self._run_with_learning(task, said_text)
@@ -618,7 +624,9 @@ class Service:
     def _run_with_learning(self, cmd: str, said_text: str) -> None:
         world = getattr(self.agent, "world", None)
         app, site = _foreground_scope(world.snapshot()) if world is not None else ("", None)
-        lessons = self._store_call(select.choose, self.store, app, site)
+        # Lessons and recipes were learned by the classic agent; the pilot took them for its own last steps.
+        pilot = self.settings.engine == "pilot"
+        lessons = [] if pilot else self._store_call(select.choose, self.store, app, site)
 
         def context(subgoals: list[str]) -> str:
             items = [lesson.text for lesson in lessons]
@@ -637,7 +645,7 @@ class Service:
 
         if self._cancelled.is_set():
             return None
-        extra = context([cmd.split("\n", 1)[0]]) if self.settings.engine == "pilot" else context
+        extra = self._session_note(said_text) if pilot else context
         result = self.agent.run(cmd, said_text, extra_context=extra)
 
         def record():
@@ -647,8 +655,9 @@ class Service:
             return run_id
 
         run_id = self._store_call(record)
-        threading.Thread(target=self._reflect_run, args=(result, run_id, app, site),
-                         daemon=True, name="reflect-run").start()
+        if not pilot:
+            threading.Thread(target=self._reflect_run, args=(result, run_id, app, site),
+                             daemon=True, name="reflect-run").start()
         return result
 
     def _reflect_run(self, result, run_id: int, app: str, site: str | None) -> None:
@@ -885,7 +894,9 @@ def main() -> None:
         # Keep SQLite and its thread-local A/B assignments on the same thread.
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="learning-store") as store_executor, World() as world:
             store = store_executor.submit(Store).result()
-            engine = Pilot if settings.engine == "pilot" else Agent
+            engine = Agent
+            if settings.engine == "pilot":
+                engine = partial(Pilot, trace_dir=ROOT / "logs" / "pilot")
             svc = Service(settings, llm, Speech, lambda ev: engine(llm, settings, ev, world=world),
                           store=store, esc_probe=_esc_pressed, store_executor=store_executor)
             try:

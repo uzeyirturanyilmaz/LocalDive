@@ -81,7 +81,9 @@ def check(action, said, *, foreground=None, point=None, point_window=None,
         value = action.text.strip()
         lookup = any(element and LOOKUP.search(element.name) for element in (focused, clicked))
         single_line = bool(re.fullmatch(r"[^\r\n]*(?:\r\n|\r|\n)?", action.text))
-        if verdict.kind == "confirm_text" and ((single_line and (lookup or process in {"calculator", "calculatorapp"}))
+        # A short name typed in Explorer (rename, new folder) is visible and easy to undo.
+        naming = process == "explorer" and len(value) <= 80
+        if verdict.kind == "confirm_text" and ((single_line and (lookup or naming or process in {"calculator", "calculatorapp"}))
                                                 or re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?", value)):
             return policy.Verdict("allow")
         return verdict

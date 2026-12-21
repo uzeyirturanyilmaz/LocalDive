@@ -49,5 +49,14 @@ def diff(a: Image.Image, b: Image.Image) -> float:
     return float(np.abs(np.asarray(ta, dtype=np.int16) - np.asarray(tb, dtype=np.int16)).mean())
 
 
+def touched(a: Image.Image, b: Image.Image, pixels: int = 12) -> bool:
+    """True when anything visible changed, however small (a renamed file, a ticked box). `changed` averages the
+    whole screen and misses those; a blinking caret stays under the limit."""
+    if a is b:
+        return False
+    ga, gb = (np.asarray(i.convert("L").resize((960, 540), Image.Resampling.BOX), dtype=np.int16) for i in (a, b))
+    return int((np.abs(ga - gb) > 24).sum()) >= pixels
+
+
 def changed(a: Image.Image, b: Image.Image, threshold: float = 2.0) -> bool:
     return diff(a, b) > threshold

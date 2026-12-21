@@ -365,7 +365,7 @@ class LLM:
     # ---- inference
     def chat(self, messages: list[dict], schema: dict | None = None, max_tokens: int = 256,
              timeout: float = 120, temperature: float = 0.0,
-             *, cancel: threading.Event | None = None, thinking: bool | None = False,
+             *, cancel: threading.Event | None = None, thinking: bool | None = False, thinking_budget: int | None = None,
              on_text=None) -> tuple[str, dict]:
         if not self.external and (self._restarting or not self._alive()):
             self._restart_in_background()
@@ -374,6 +374,8 @@ class LLM:
                 "cache_prompt": True, "reasoning_format": "none"}
         if thinking is not None:
             body["chat_template_kwargs"] = {"enable_thinking": thinking}
+        if thinking_budget is not None:
+            body["thinking_budget_tokens"] = thinking_budget
         if schema is not None:
             body["response_format"] = {"type": "json_object", "schema": schema}
         read_stream = None

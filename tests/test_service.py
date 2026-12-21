@@ -745,3 +745,9 @@ def test_pilot_service_preserves_utterance_and_displays_call_user(tmp_path):
         assert all("tools" not in str(msg).lower() for msg in svc.llm.chat.call_args_list[0].args[0])
     finally:
         svc.close()
+
+
+def test_history_is_given_only_when_the_command_points_back():
+    from localdive.service import REFERENCE
+    assert all(REFERENCE.search(t) for t in ("Üçüncü şarkıyı çal", "bunu kapat", "aynısını tekrar yap", "open the second one"))
+    assert not any(REFERENCE.search(t) for t in ("Açık olan klasördeki taslak dosyasının adını final yap.", "Spotify aç"))

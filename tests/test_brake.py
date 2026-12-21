@@ -83,3 +83,25 @@ def test_agent_may_close_only_windows_it_opened_itself():
     assert close(stray, {9}) == "confirm" and close(stray, None) == "confirm"
     dirty = WindowInfo(9, "*Adsız - Not Defteri", "notepad.exe", (0, 0, 800, 600), 0, False, False, True)
     assert close(dirty, {1}) == "confirm"
+
+
+def test_short_names_in_explorer_need_no_question_but_messages_do():
+    from localdive.agent import brake
+    from localdive.agent.types import Action
+    from localdive.agent.world import WindowInfo
+    win = lambda process: WindowInfo(4, "x", process, (0, 0, 800, 600), 0, False, False, True)
+    kind = lambda text, process: brake.check(Action("type", text=text), "sayfadaki kodu klasör adı yap", foreground=win(process)).kind
+    assert kind("KARTAL-472\n", "explorer.exe") == "allow"
+    assert kind("Merhaba, yarın geliyorum", "whatsapp.exe") == "confirm_text"
+    assert kind("a" * 200, "explorer.exe") == "confirm_text"
+
+
+def test_small_changes_on_screen_are_noticed():
+    from PIL import Image, ImageDraw
+    from localdive.agent import screen
+    a = Image.new("RGB", (1920, 1080), (30, 30, 30))
+    renamed, caret = a.copy(), a.copy()
+    ImageDraw.Draw(renamed).rectangle((250, 300, 300, 314), fill="white")
+    ImageDraw.Draw(caret).rectangle((250, 300, 250, 314), fill="white")
+    assert not screen.changed(a, renamed, threshold=0.6) and screen.touched(a, renamed)
+    assert not screen.touched(a, caret) and not screen.touched(a, a.copy())

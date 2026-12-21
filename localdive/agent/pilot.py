@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import math
 import re
 import threading
@@ -97,10 +98,11 @@ def _window_id(window):
 
 class Pilot(RunControl):
     def __init__(self, llm, settings, events, world=None, confirm_timeout=None, *, input_device=None,
-                 hit_test=None, focused=None, is_dialog=None, cursor_pos=None):
+                 hit_test=None, focused=None, is_dialog=None, cursor_pos=None, trace_dir=None):
         super().__init__()
         self.llm, self.settings, self.events = llm, settings, events
         self.world, self._owns_world = world, False
+        self._trace_dir, self._trace_path = trace_dir, None
         self._known_windows: set[int] | None = None  # windows open before this task
         self.confirm_timeout = confirm_timeout
         self.hands = input_device if input_device is not None else hands.Hands(self._stop)
@@ -166,7 +168,7 @@ class Pilot(RunControl):
                 self._emit_gaze(target, phase, certain)
                 previous, pending = point, None
 
-        result = self._chat(messages, max_tokens=2000, thinking=None, on_text=on_text)
+        result = self._chat(messages, max_tokens=2000, thinking=None, thinking_budget=1000, on_text=on_text)
         # The final chunk may contain the box just after an earlier gaze update.
         # Publish that target before any step can use it.
         if pending is not None and pending[1] == "act":
@@ -291,7 +293,7 @@ class Pilot(RunControl):
                         except Exception:
                             pass
                     self._settle()
-                    moved = screen.changed(before, self._frame(), threshold=0.6)
+                    moved = screen.touched(before, self._frame())
                     if completed is False:
                         status, reason = "blocked", "Hedef pencere değişti. Eylem tamamlanmadı."
                     else:
@@ -322,6 +324,17 @@ class Pilot(RunControl):
                 break
         return "\n".join(feedback), refusal, executed, clicked, terminal
 
+    def _trace(self, **entry):
+        """What the model was told, thought and answered, one line per turn; kept on this PC only."""
+        if self._trace_path is None:
+            return
+        try:
+            self._trace_path.parent.mkdir(parents=True, exist_ok=True)
+            with self._trace_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
     def _drive(self, command, said, records, context):
         history, notes = [], []
         feedback, previous, repeated, invalid = "", None, 0, 0
@@ -334,9 +347,12 @@ class Pilot(RunControl):
             image = _image(frame, self.settings.role)
             vision_tokens = max(1, frame.width * frame.height // (28 * 28))
             messages = _messages(command, history, image, feedback, notes, context, vision_tokens)
+            asked = time.monotonic()
             raw, _ = self._gaze_chat(messages, frame)
             raw = venus.complete_thought(raw)
             actions = venus.parse(raw)
+            self._trace(told=feedback, seconds=round(time.monotonic() - asked, 2), raw=raw,
+                        actions=[a.kind for a in actions])
             prior_text = feedback if history else context
             history.append((raw, image, prior_text))
             if len(history) > 2:
@@ -371,7 +387,7 @@ class Pilot(RunControl):
                 feedback = (feedback + "\nSon eylem reddedildi veya henüz hiçbir eylem uygulanmadı. "
                             "Ekranı kontrol et, gerekiyorsa başka bir eylem dene.")
                 continue
-            unchanged = not screen.changed(frame, self._frame(), threshold=0.6)
+            unchanged = not screen.touched(frame, self._frame())
             repeated = (repeated + 1 if actions == previous else 1) if unchanged else 0
             previous = actions
             if repeated >= 5:
@@ -392,6 +408,11 @@ class Pilot(RunControl):
             self._ready()
             if self.world is None:
                 self.world, self._owns_world = World().start(), True
+            if self._trace_dir is not None:
+                for old in sorted(self._trace_dir.glob("*.jsonl"))[:-99]:
+                    old.unlink(missing_ok=True)
+                self._trace_path = self._trace_dir / f"{time.strftime('%Y%m%d_%H%M%S')}.jsonl"
+                self._trace(command=command)
             self._known_windows = {w.hwnd for w in self.world.snapshot().windows}
             self.events.emit("plan", steps=plan.copy(), current=0)
             context = extra_context(plan) if callable(extra_context) else extra_context
