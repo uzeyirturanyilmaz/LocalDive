@@ -118,6 +118,34 @@ def element_at(x: int, y: int) -> Element | None:
         return None
 
 
+def _page_document(auto):
+    """The visible web page of a Chromium window (Chrome, Edge, Brave, Spotify and other Electron apps).
+    The browser frame also contains empty Document shells (WebView, side panel); walking the tree stopped at
+    one of those, so the agent never saw anything inside a page."""
+    u = ctypes.windll.user32
+    u.GetForegroundWindow.restype = wintypes.HWND
+    best = [0, 0]
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        if u.IsWindowVisible(wintypes.HWND(hwnd)) and _class_name(hwnd) == "Chrome_RenderWidgetHostHWND":
+            r = wintypes.RECT()
+            u.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(r))
+            area = (r.right - r.left) * (r.bottom - r.top)
+            if area > best[0]:
+                best[:] = area, hwnd
+        return True
+
+    front = u.GetForegroundWindow()
+    if not front:
+        return None
+    u.EnumChildWindows(wintypes.HWND(front), visit, 0)
+    pane = auto.ControlFromHandle(best[1]) if best[1] else None
+    if pane is None:
+        return None
+    return next((c for c in pane.GetChildren() if c.ControlTypeName == "DocumentControl"), None)
+
+
 def focused_elements(limit: int = 80, budget_s: float = 1.2) -> list[Element]:
     """Visible, named, interactive elements, with the page document first. Call from a thread
     that initialised COM (World does) or the main thread."""
@@ -134,7 +162,11 @@ def focused_elements(limit: int = 80, budget_s: float = 1.2) -> list[Element]:
         return out
     deadline = time.monotonic() + budget_s
     chrome = []
-    documents = []
+    try:
+        page = _page_document(auto)
+    except Exception:
+        page = None
+    documents = [(page, 0, False)] if page is not None else []
     queue = deque([(root, 0, False)])
     chrome_children = deque()
     discovery_deadline = min(deadline, time.monotonic() + budget_s * 0.4)
@@ -158,9 +190,15 @@ def focused_elements(limit: int = 80, budget_s: float = 1.2) -> list[Element]:
             continue
     page_first = bool(documents)
     queue.extend(chrome_children)
+    # Keep some of the limit and time for the tabs, address bar and navigation buttons.
+    page_limit = limit * 4 // 5
+    page_deadline = time.monotonic() + (deadline - time.monotonic()) * 0.8
     while (documents or queue) and time.monotonic() < deadline:
+        if documents and (len(out) >= page_limit or time.monotonic() >= page_deadline):
+            documents.clear()
+            continue
         in_page = bool(documents)
-        if len(out) + (0 if in_page else len(chrome)) >= limit:
+        if len(chrome) >= limit or (not out and len(chrome) + len(out) >= limit):
             break
         pending = documents if in_page else queue
         c, depth, ad = pending.pop() if in_page else pending.popleft()
@@ -175,6 +213,8 @@ def focused_elements(limit: int = 80, budget_s: float = 1.2) -> list[Element]:
                 pending.extend((child, depth + 1, ad) for child in (reversed(children) if in_page else children))
         except Exception:
             continue
+    # The address bar and the tabs matter more than caption and bookmark buttons.
+    chrome.sort(key=lambda e: {"Edit": 0, "TabItem": 1}.get(e.control_type, 2))
     out = (out + chrome)[:limit]
     for i, element in enumerate(out, 1):
         element.id = i
@@ -186,6 +226,10 @@ def _append_visible(out, control, name, ad, sw, sh):
     if ctype in INTERACTIVE and name:
         l, t, r, b = _rect(control)
         if r - l > 2 and b - t > 2 and r > 0 and b > 0 and l < sw and t < sh:
+            # A list row, its cell and its checkbox often repeat one name; one of them is enough.
+            if any(e.name == name and abs(e.center[1] - (t + b) // 2) <= 8 and e.rect[0] <= r and l <= e.rect[2]
+                   for e in out[-4:]):
+                return
             out.append(Element(0, name, ctype.removesuffix("Control"), (l, t, r, b),
                                control.AutomationId or "", ad=ad))
 

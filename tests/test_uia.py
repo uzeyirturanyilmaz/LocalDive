@@ -61,3 +61,24 @@ def test_unnamed_hit_uses_named_descendant_containing_point(monkeypatch):
     fake_uia(monkeypatch, root, canvas)
     assert uia.element_at(115, 120).name == child.Name
     assert uia.element_at(40, 130).name == ""
+
+
+def test_real_page_is_read_when_the_frame_has_empty_document_shells(monkeypatch):
+    # Chrome: WebView/side-panel Documents without content come before the page in the tree.
+    shell = Control("Document", "", [Control("Pane")])
+    page = Control("Document", "Gelen Kutusu", [Control("Button", "Oluştur"), Control("Edit", "Postalarda arayın")])
+    address = Control("Edit", "Adres ve arama çubuğu", rect=(10, 10, 300, 40))
+    root = Control("Window", children=[Control("Pane", children=[shell]), Control("Pane", children=[page]),
+                                       *(Control("Button", f"b{i}") for i in range(35)), address])
+    fake_uia(monkeypatch, root, None)
+    monkeypatch.setattr(uia, "_page_document", lambda auto: page)
+    names = [e.name for e in uia.focused_elements(40)]
+    assert names[:3] == ["Oluştur", "Postalarda arayın", "Adres ve arama çubuğu"]
+    assert len(names) == 38
+
+
+def test_a_row_and_its_checkbox_with_one_name_are_listed_once(monkeypatch):
+    rows = [Control("DataItem", "Steam, indirim"), Control("CheckBox", "Steam, indirim"),
+            Control("DataItem", "Steam, indirim", rect=(10, 300, 300, 340))]
+    fake_uia(monkeypatch, Control("Window", children=[Control("Document", "x", rows)]), None)
+    assert len(uia.focused_elements(80)) == 2

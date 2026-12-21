@@ -126,3 +126,10 @@ def test_typing_requires_the_named_app(action):
 def test_account_creation_needs_confirmation(target):
     from localdive.agent import policy as pol
     assert pol.RISKY.search(target)
+
+
+@pytest.mark.parametrize("name,kind", [("İzin ver", "confirm"), ("Allow", "confirm"), ("Oluştur", "allow")])
+def test_granting_a_permission_asks_first(name, kind):
+    from localdive.agent.uia import Element
+    hit = Element(0, name, "Button", (0, 0, 50, 20))
+    assert check(Action("click", x=10, y=10, target=""), PolicyContext(said_text="taslak oluştur", hit=hit)).kind == kind

@@ -181,6 +181,13 @@ def covers(text: str, tool_calls: list[dict]) -> bool:
     return True
 
 
+def _plain_key(args: dict) -> bool:
+    keys = args.get("keys", args.get("key", []))
+    keys = re.split(r"[+\s]+", keys) if isinstance(keys, str) else keys
+    return isinstance(keys, list) and not any(str(k).casefold() in ("ctrl", "control", "alt", "win", "shift")
+                                              or re.fullmatch(r"f\d+", str(k).casefold()) for k in keys)
+
+
 def route(text: str, llm, context: dict) -> Route:
     normalized = normalize(text)
     lang = detect_language(text)
@@ -266,6 +273,13 @@ def route(text: str, llm, context: dict) -> Route:
         # into ChatGPT; the vision agent types after it has seen where the field is.
         calls = [c for c in calls if c["name"] != "type_text"]
         needs_vision = True
+    if intent == "task" and valid_calls and not re.search(r"\b(?:enter|tab|bosluk|space|esc)\b", normalized):
+        # A bare Enter/Tab/Space chosen before seeing the screen activates whatever has the focus
+        # (Gmail draft: the router pressed Enter twice right after opening the page).
+        seen_only = [c for c in calls if c["name"] == "press" and _plain_key(c["args"])]
+        if seen_only:
+            calls = [c for c in calls if c not in seen_only]
+            needs_vision = True
     if intent == "task" and valid_calls and any(c["name"] == "media" for c in calls) and len(calls) > 1:
         calls = [c for c in calls if c["name"] != "media"]
         needs_vision = True

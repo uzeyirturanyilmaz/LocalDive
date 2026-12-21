@@ -178,3 +178,16 @@ def test_spotify_requests_always_use_spotify_search(text, query):
         tool_calls=[{"name": "open_app", "args": {"name": "Spotify"}}])), {}))
     decision = route(text, llm, {})
     assert decision.tool_calls == [{"name": "web_search", "args": {"query": query, "site": "spotify"}}]
+
+
+@pytest.mark.parametrize("text,keys,kept", [
+    ("Gmail'de bir taslak oluştur", ["enter"], False),
+    ("Enter tuşuna bas", ["enter"], True),
+    ("Gizli sekme aç", ["ctrl", "shift", "n"], True),
+])
+def test_router_does_not_press_plain_keys_blind(text, keys, kept):
+    reply = json.dumps({"intent": "task", "reply": None, "task_text": text, "needs_vision": False, "creative": False,
+                        "confidence": 0.9, "lang": "tr", "tool_calls": [{"name": "press", "args": {"keys": keys}}]})
+    result = route(text, SimpleNamespace(chat=lambda *a, **k: (reply, {})), {})
+    assert bool(result.tool_calls) is kept
+    assert kept or result.needs_vision

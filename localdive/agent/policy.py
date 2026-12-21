@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 RISKY = re.compile(r"\b(gönder\w*|send|sil|delete|discard|çöp|trash|satın\s+al\w*|buy|öde\w*|pay|"
                    r"paylaş\w*|post|onayla|confirm|abone\s+ol\w*|üye\s+ol\w*|subscribe|"
-                   r"ücretsiz\s+dene\w*|free\s+trial|upgrade|yükselt\w*|checkout|"
+                   r"ücretsiz\s+dene\w*|izin\s+ver\w*|allow|free\s+trial|upgrade|yükselt\w*|checkout|"
                    r"sipariş\s+ver\w*|place\s+order|purchase|"
                    r"hesap\s+oluştur\w*|create\s+(?:an\s+)?account|sign\s*up|kaydol\w*|kayıt\s+ol\w*)\b", re.I)
 ACCEPT = re.compile(r"\b(?:kabul\s+et\w*|accept|agree)\b", re.I)
