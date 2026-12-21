@@ -287,6 +287,10 @@ def test_hidden_island_reveals_after_pointer_rests(monkeypatch):
     assert window._through is True
     at(1.25, 280, 20)
     assert posted == [{"type": "ui_hover", "on": True}]
+    for y in (-92, -40, -5):  # sliding in: the pointer is still resting on the island's place
+        window.set_island_rect(180, y, 200, 46, False)
+        at(1.26, 280, 20)
+    assert posted == [{"type": "ui_hover", "on": True}]
     window.set_island_rect(180, 10, 200, 46, False)
     at(1.3, 280, 20)
     assert window._through is False

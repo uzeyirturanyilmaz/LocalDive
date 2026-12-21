@@ -126,7 +126,9 @@ class OverlayWindow(WebPanel):
         self._hit.start()
 
     def set_island_rect(self, x: float, y: float, w: float, h: float, asleep: bool) -> None:
-        if not asleep:  # while hidden keep the last visible box: that is where hovering reveals it
+        # While hidden keep the last visible box: that is where hovering reveals it. The same goes for the
+        # slide in and out (y < 0): following it took the box away from the resting pointer and flickered.
+        if not asleep and y >= 0:
             self._island = QRectF(x, y, w, h)
         self._asleep = asleep
 
