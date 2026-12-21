@@ -74,10 +74,11 @@ PILOT_SCHEMA = {
     "type": "object",
     "properties": {
         **{key: SCHEMA["properties"][key] for key in
-           ("intent", "reply", "creative", "lang", "confidence", "task_text")},
+           ("intent", "confidence", "lang", "creative", "task_text")},
         "clarify_question": {"type": "string"},
+        "reply": SCHEMA["properties"]["reply"],
     },
-    "required": ["intent", "reply", "creative", "lang", "confidence", "task_text", "clarify_question"],
+    "required": ["intent", "confidence"],  # every written field costs time before the task starts
     "additionalProperties": False,
 }
 
@@ -91,7 +92,8 @@ def _route_pilot(text, llm, context, lang) -> Route:
             "Set creative only if the user asks for original writing. Use recent commands and the foreground "
             "to resolve references. In task_text give a hint only if speech recognition may have misheard "
             "the request. For an unclear request use clarify and ask one short clarify_question. "
-            "Use the user's language for the reply or question."
+            "Use the user's language for the reply, question or task_text. "
+            "Leave out every field that has nothing to say: a clear task needs only intent and confidence."
         )},
         {"role": "user", "content": json.dumps({
             key: context[key] for key in ("foreground_title", "foreground_app", "previous_command", "recent")

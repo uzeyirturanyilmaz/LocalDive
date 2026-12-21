@@ -45,7 +45,8 @@ ACTION_BOX = re.compile(rf"\s*(?:Sequence\(\s*actions\s*=\s*[\[(]\s*)?"
 GAZE_INTERVAL = 0.1
 KEEP_PICTURES, MAX_PICTURES = 2, 6  # past screenshots left after a clean-up; most in one request
 MAX_TOKENS = 22000
-LATE_LOOKS = 2  # times per step that a screen which changed after all is looked at again
+LATE_LOOKS = 1  # times per step that a screen which changed after all is looked at again
+LATE_PIXELS = 2500  # of 960x540: a menu, a dialog or a new page; not a highlight or a tooltip
 
 
 def _pair(match):
@@ -246,7 +247,7 @@ class Pilot(RunControl):
                 if now is None or now is seen:
                     continue
                 seen = now
-                if screen.touched(frame, now):
+                if screen.touched(frame, now, LATE_PIXELS):
                     if not spoke.is_set():
                         moved.set()
                         cancel.set()
@@ -318,7 +319,7 @@ class Pilot(RunControl):
         while time.monotonic() < deadline:
             self._wait(0.05)
             frame = self.world.snapshot().frame
-            if frame is None or last is None or screen.changed(last, frame, threshold=0.6):
+            if frame is None or last is None or frame is not last and screen.touched(last, frame):
                 stable = time.monotonic()
             last = frame
             if time.monotonic() - stable >= 0.2:
