@@ -215,11 +215,13 @@ def test_capture_continues_during_slow_asr(monkeypatch):
         assert done.wait(3)
         assert partial_emitted.wait(3)
         assert partials == ["söz 0.75"]
-        assert [(beam, vad) for beam, vad, _ in calls] == [(1, False), (5, True), (5, True), (1, False)]
+        # Every final is decoded twice: beam 5, then greedy to catch an omitted part.
+        assert [(beam, vad) for beam, vad, _ in calls] == [
+            (1, False), (5, True), (1, True), (5, True), (1, True), (1, False)]
         latest = calls[-1][2]
         assert len(latest) == 6 * SR
         assert np.count_nonzero(latest == 0.75) == 49 * BLOCK
-        for (_, _, audio), (text, duration), value, frames in zip(calls[1:3], finals,
+        for (_, _, audio), (text, duration), value, frames in zip((calls[1], calls[3]), finals,
                                                                   (0.25, 0.5), (40, 30)):
             np.testing.assert_array_equal(audio[:4800], 0)
             np.testing.assert_array_equal(audio[4800:4800 + frames * BLOCK], value)
@@ -309,3 +311,35 @@ def test_save_utterance_keeps_only_the_newest(tmp_path):
 ])
 def test_wake_phrase_anywhere_but_not_the_word_local(text, expected):
     assert wake_split(text) == expected
+
+
+FULL = "Hey lo caldivell, youtube watch ve the last of us gameplay arat, en üstteki videoya tıkla."
+
+
+@pytest.mark.parametrize("short,full,omitted", [
+    ("En üstteki videoya tıkla.", FULL, True),
+    (FULL, FULL, False),
+    ("", FULL, False),
+    ("Spotify'ı aç.", "Bugün hava çok güzel olacak galiba", False),
+    ("Gizli sekme aç.", "Şey, ya gizli sekme aç.", False),
+    ("videoyu aç", "videoyu aç videoyu aç videoyu aç videoyu aç", False),
+])
+def test_omits(short, full, omitted):
+    from localdive.speech import _omits
+    assert _omits(short, full) is omitted
+
+
+def test_final_decode_keeps_the_start_of_the_sentence(monkeypatch):
+    from localdive.speech import WhisperEngine
+    engine = WhisperEngine()
+    monkeypatch.setattr(engine, "load", lambda: None)
+    monkeypatch.setattr(engine, "_language_probs", lambda audio: {"tr": 0.99})
+    monkeypatch.setattr(engine, "_run", lambda audio, lang, beam, vad: (
+        FULL if beam == 1 else "En üstteki videoya tıkla.", lang))
+    assert engine.transcribe(np.zeros(SR, np.float32), ("tr", "en")) == (FULL, "tr")
+
+
+@pytest.mark.gpu
+def test_bench_clip_is_transcribed_whole(speech):
+    text = speech.transcribe(_wav(ROOT / "bench" / "audio" / "cmd_tr_en.wav"))[0].casefold()
+    assert "last of us" in text and "en üstteki" in text

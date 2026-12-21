@@ -29,7 +29,9 @@ def serve_peer(sock):
     try:
         pid = psutil.win_service_get("Tailscale").pid()
         peer, local = sock.getpeername(), sock.getsockname()
-        return any(c.pid == pid and c.laddr == peer and c.raddr == local
-                   for c in psutil.net_connections(kind="tcp4"))
+        owner = next((c.pid for c in psutil.net_connections(kind="tcp4")
+                      if c.laddr == peer and c.raddr == local), None)
+        # The Windows service runs the network engine in a child tailscaled.exe process.
+        return bool(owner) and (owner == pid or psutil.Process(owner).ppid() == pid)
     except (AttributeError, psutil.Error, OSError):
         return False

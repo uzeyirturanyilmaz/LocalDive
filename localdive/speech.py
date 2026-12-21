@@ -8,7 +8,7 @@ import queue
 import re
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from functools import lru_cache
 from importlib.metadata import distribution
 from pathlib import Path
@@ -84,6 +84,26 @@ def is_hallucination(text: str) -> bool:
     words = norm.split()
     # The same word over and over ("Google, Google, Google, Google.") is a decoding loop.
     return len(words) >= 3 and len(set(words)) == 1
+
+
+def _omits(short: str, full: str) -> bool:
+    """True when `short` is `full` with a part left out. Beam search scores a shorter hypothesis higher and
+    sometimes returns only the end of the sentence; the greedy decode keeps all of it."""
+    a, b = (re.findall(r"[^\W_]+", t.casefold()) for t in (short, full))
+    if not a or len(b) < len(a) + 3 or is_hallucination(full):
+        return False
+    trigrams = Counter(zip(b, b[1:], b[2:]))
+    if trigrams.most_common(1)[0][1] >= 3:
+        return False  # a decoding loop, not a fuller transcript
+    matched = start = 0
+    for word in a:
+        for i in range(start, len(b)):
+            if difflib.SequenceMatcher(None, word, b[i]).ratio() >= 0.8:
+                matched, start = matched + 1, i + 1
+                break
+    return matched >= 0.8 * len(a)
+
+
 MIN_VOICED_S = 0.6      # less voiced audio than this is a noise blip, not an utterance
 # A pause to breathe mid-command is often 0.5-1 s. Cutting at 0.3 s sent half sentences to the agent.
 END_SILENCE_S = 1.3
@@ -387,21 +407,27 @@ class WhisperEngine:
             allowed = tuple(languages) or ("tr",)
             if allowed[0] != "tr" or len(allowed) == 1:
                 lang = self._language(audio, languages)
-                text, _ = self._run(audio, lang, 5, True)
-                return text, lang
+                return self._best(audio, lang), lang
             # Turkish mode. Long Turkish sentences are detected as tr with ~1.0, but short ones with an
             # English name ("Spotify'ı aç", "dur") came out as English garbage ("Spotify Arch", "though").
             # Unless Turkish is clear, decode both and keep the one the model is surer of, favouring tr.
             probs = self._language_probs(audio)
             p_tr, p_en = probs.get("tr", 0.0), probs.get("en", 0.0)
             if not probs or (p_tr >= TR_SURE and p_tr >= 2 * p_en):
-                text, _ = self._run(audio, "tr", 5, True)
-                return text, "tr"
+                return self._best(audio, "tr"), "tr"
             tr_text, _, tr_score = self._run_scored(audio, "tr", 5, True)
             en_text, _, en_score = self._run_scored(audio, "en", 5, True)
             if en_score > tr_score + TR_BONUS:
-                return en_text, "en"
-            return tr_text, "tr"
+                return self._best(audio, "en", en_text), "en"
+            return self._best(audio, "tr", tr_text), "tr"
+
+    def _best(self, audio: np.ndarray, lang: str, beam_text: str | None = None) -> str:
+        if beam_text is None:
+            beam_text, _ = self._run(audio, lang, 5, True)
+        if not beam_text:
+            return beam_text
+        greedy, _ = self._run(audio, lang, 1, True)
+        return greedy if _omits(beam_text, greedy) else beam_text
 
     def quick(self, audio: np.ndarray, languages) -> tuple[str, str]:
         with self._model_lock:
