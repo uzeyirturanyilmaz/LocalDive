@@ -14,7 +14,7 @@ from localdive.agent.loop import REPEATED, SENT, STOPPED, STUCK, Agent
 from localdive.agent.types import Action
 from localdive.agent.uia import Element
 from localdive.agent.world import Snapshot, WindowInfo
-from localdive.config import load_settings
+from localdive.config import Settings
 
 
 def act(kind, **kw):
@@ -72,9 +72,7 @@ class Sink:
 
 
 def settings(**kw):
-    s = load_settings()
-    s.confirm_timeout_s = kw.get("confirm", 1)
-    return s
+    return Settings(model="qwen3-vl-8b", engine="classic", confirm_timeout_s=kw.get("confirm", 1))
 
 
 def make(script, world=None, execute=None, subgoals=("a", "b"), on_call=None, dialog=False, confirm=1):

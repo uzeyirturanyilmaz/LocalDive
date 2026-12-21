@@ -70,6 +70,53 @@ SCHEMA = {
     "required": ["intent", "tool_calls", "needs_vision", "task_text", "creative", "confidence", "lang"],
     "additionalProperties": False,
 }
+PILOT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        **{key: SCHEMA["properties"][key] for key in
+           ("intent", "reply", "creative", "lang", "confidence", "task_text")},
+        "clarify_question": {"type": "string"},
+    },
+    "required": ["intent", "reply", "creative", "lang", "confidence", "task_text", "clarify_question"],
+    "additionalProperties": False,
+}
+
+
+def _route_pilot(text, llm, context, lang) -> Route:
+    raw, _ = llm.chat([
+        {"role": "system", "content": (
+            "Classify the utterance as chat, question, task, clarify, or stop. "
+            "Chat is small talk. A question asks for information or writing in the conversation. "
+            "A task requests an action on the computer. Stop means an explicit request to stop the assistant. "
+            "Set creative only if the user asks for original writing. Use recent commands and the foreground "
+            "to resolve references. In task_text give a hint only if speech recognition may have misheard "
+            "the request. For an unclear request use clarify and ask one short clarify_question. "
+            "Use the user's language for the reply or question."
+        )},
+        {"role": "user", "content": json.dumps({
+            key: context[key] for key in ("foreground_title", "foreground_app", "previous_command", "recent")
+            if key in context
+        } | {"text": text}, ensure_ascii=False)},
+    ], schema=PILOT_SCHEMA)
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        value = {}
+    if not isinstance(value, dict):
+        value = {}
+    lang = value["lang"] if value.get("lang") in ("tr", "en") else lang
+    confidence = value.get("confidence")
+    confidence = float(confidence) if type(confidence) in (int, float) and 0 <= confidence <= 1 else 0.0
+    intent = value.get("intent")
+    if confidence < 0.6 or intent not in INTENTS or intent == "clarify" or normalize(text) == "iptal":
+        question = value.get("clarify_question")
+        if not (intent == "clarify" and isinstance(question, str)
+                and len(question) <= 100 and question.endswith("?") and question.count("?") == 1):
+            question = "Ne yapmamı istersin?" if lang == "tr" else "What would you like me to do?"
+        return Route("clarify", question, [], False, "", False, confidence, lang)
+    reply, hint = value.get("reply"), value.get("task_text")
+    return Route(intent, reply.strip() or None if isinstance(reply, str) else None, [], intent == "task",
+                 hint.strip() if isinstance(hint, str) else "", value.get("creative") is True, confidence, lang)
 
 
 def detect_language(text: str) -> str:
@@ -230,6 +277,8 @@ def route(text: str, llm, context: dict) -> Route:
     if normalized in CHAT:
         lang, reply = CHAT[normalized]
         return Route("chat", reply, [], False, text, False, 1.0, lang)
+    if context.get("engine") == "pilot":
+        return _route_pilot(text, llm, context, lang)
     if (QUESTION.search(normalized) or text.rstrip().endswith("?")) and not ACTION.search(normalized):
         return Route("question", None, [], False, text, False, 1.0, lang)
 

@@ -79,7 +79,7 @@ CHAT_BODY = b'{"messages":[{"role":"user","content":"test"}]}'
 
 @pytest.fixture
 def host():
-    value = ModelHost(Settings(models={"qwen3-vl-8b": None, "second": None}),
+    value = ModelHost(Settings(),
                       llm=FakeLLM(), whisper=FakeWhisper(), gpu_probe=lambda: (512, 8192))
     yield value
     value.close()
@@ -92,7 +92,10 @@ def test_auth(host):
         assert hit(port)[0] == 401
         assert hit(port, headers={"X-LocalDive-Token": "wrong"})[0] == 401
         assert hit(port, headers=LOGIN)[0] == 401
-        assert hit(port, headers=TOKEN)[0] == 200
+        code, health = hit(port, headers=TOKEN)
+        assert code == 200
+        assert health["model"] == "ui-venus-2-9b"
+        assert health["available"] == ["ui-venus-2-9b", "qwen3-vl-8b"]
         assert hit(port, headers={**TOKEN, "Origin": "null"})[0] == 403
         trusted = True
         assert hit(port, headers={"Tailscale-User-Login": "other@example.com"})[0] == 401
@@ -141,10 +144,10 @@ def test_load_waits_for_both_models_and_switch_serializes(host):
             worker.join(3)
         assert results == [(200, {"text": "İstanbul", "lang": "tr"})]
         with host.request():
-            assert hit(port, "/model", method="POST", body=b'{"name":"second"}', headers=TOKEN)[0] == 200
+            assert hit(port, "/model", method="POST", body=b'{"name":"qwen3-vl-8b"}', headers=TOKEN)[0] == 200
             assert host.llm.switched == []
         with host.request():
-            assert host.llm.switched == ["second"]
+            assert host.llm.switched == ["qwen3-vl-8b"]
 
 
 def test_final_overtakes_queued_quick(host):
@@ -181,12 +184,14 @@ def test_final_overtakes_queued_quick(host):
 
 def test_proxy_keepalive_and_agent_disconnect(host, monkeypatch, tmp_path):
     received, cancelled = threading.Event(), threading.Event()
+    payloads = []
 
     class Upstream(BaseHTTPRequestHandler):
         def do_POST(self):
             assert self.path == CHAT
-            body = self.rfile.read(int(self.headers["Content-Length"]))
-            if json.loads(body)["messages"][0]["content"] == "test":
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            payloads.append(body)
+            if body["messages"][0]["content"] == "test":
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -212,8 +217,13 @@ def test_proxy_keepalive_and_agent_disconnect(host, monkeypatch, tmp_path):
                 llm.start()
                 message = [{"role": "user", "content": "test"}]
                 assert llm.chat(message)[0] == "pong"
+                assert payloads[-1]["reasoning_format"] == "none"
+                assert payloads[-1]["chat_template_kwargs"] == {"enable_thinking": False}
                 chat_socket = llm._chat_gateway.connection.sock
-                assert llm.chat(message)[0] == "pong"
+                assert llm.chat(message, thinking=True)[0] == "pong"
+                assert payloads[-1]["chat_template_kwargs"] == {"enable_thinking": True}
+                assert llm.chat(message, thinking=None)[0] == "pong"
+                assert "chat_template_kwargs" not in payloads[-1]
                 assert llm._chat_gateway.connection.sock is chat_socket
 
                 agent = Agent(llm, settings, None)
@@ -232,8 +242,8 @@ def test_proxy_keepalive_and_agent_disconnect(host, monkeypatch, tmp_path):
                     assert cancelled.wait(2)
                 finally:
                     stopper.join(3)
-                llm.switch_model("second")
-                assert llm.remote_health()["model"] == "second"
+                llm.switch_model("qwen3-vl-8b")
+                assert llm.remote_health()["model"] == "qwen3-vl-8b"
             finally:
                 llm.stop()
 

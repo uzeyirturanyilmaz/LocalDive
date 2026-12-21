@@ -216,10 +216,12 @@ class _Events:
 
 def run_all(llm, settings, store=None, only=None, *, observe=None) -> list[dict]:
     from localdive.agent.loop import Agent
+    from localdive.agent.pilot import Pilot
     from localdive.agent.types import Action, RunResult, StepRecord
 
     events = _Events()
-    agent = Agent(llm, settings, events)
+    pilot = getattr(settings, "engine", None) == "pilot"
+    agent = (Pilot if pilot else Agent)(llm, settings, events)
     events.agent = agent
     observe = observe or _observe
     owns_store = store is None
@@ -241,6 +243,8 @@ def run_all(llm, settings, store=None, only=None, *, observe=None) -> list[dict]
                     row["run_id"] = store.record_run(command, result)
                 rows.append(row)
                 continue
+            if pilot:
+                agent.begin_command()
             result = agent.run(command, command)
             if result.ok:
                 try:

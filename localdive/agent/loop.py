@@ -205,19 +205,9 @@ class EventSink(Protocol):
     def emit(self, type: str, **payload) -> None: ...
 
 
-class Agent:
-    def __init__(self, llm, settings, events: EventSink, world=None,
-                 execute: Callable[[Action, tuple[int, int] | None], None] | None = None,
-                 is_dialog: Callable[[], bool] | None = None, sleep: Callable[[float], None] | None = None):
-        self.llm, self.settings, self.events = llm, settings, events
-        self.world = world
-        self._owns_world = False
-        self.execute = execute or executor.do
-        self.is_dialog = is_dialog or uia.is_dialog_foreground
-        self.sleep = sleep or time.sleep
+class RunControl:
+    def __init__(self):
         self._stop = threading.Event()
-        self._task_app: str | None = None  # process of the app this command works in
-        self._focus_failure: tuple[int | None, int | None, str] | None = None
         self._resume = threading.Event()
         self._resume.set()
         self._confirms: dict[str, tuple[threading.Event, list]] = {}
@@ -249,19 +239,60 @@ class Agent:
         if self._owns_world and self.world:
             self.world.stop()
 
-    def _ask(self, kind: str, label: str, text: str | None) -> bool:
+    def _ask(self, kind: str, label: str, text: str | None, *, timeout=None) -> bool:
         rid = f"c{next(self._ids)}"
         ev, box = threading.Event(), []
         with self._lock:
             if self._stop.is_set():
                 return False
             self._confirms[rid] = (ev, box)
-        timeout = self.settings.confirm_timeout_s
+        timeout = self.settings.confirm_timeout_s if timeout is None else timeout
         self.events.emit("confirm", id=rid, kind=kind, label=label, text=text, timeout_s=timeout)
         ev.wait(timeout)
         with self._lock:
             self._confirms.pop(rid, None)
         return bool(box and box[0]) and not self._stop.is_set()
+
+    def _chat(self, messages, **kwargs):
+        """Return promptly on stop and cancel a remote request owned by this call."""
+        box: dict = {}
+        cancel = kwargs.get("cancel") or threading.Event()
+        if getattr(self.llm, "remote", False):
+            kwargs["cancel"] = cancel
+
+        def call():
+            try:
+                box["value"] = self.llm.chat(messages, **kwargs)
+            except BaseException as e:  # re-raised on the agent thread
+                box["error"] = e
+
+        worker = threading.Thread(target=call, daemon=True, name="agent-llm")
+        worker.start()
+        while worker.is_alive():
+            worker.join(0.05)
+            if self._stop.is_set():
+                cancel.set()
+                raise _Stopped()
+        if self._stop.is_set():
+            raise _Stopped()
+        if "error" in box:
+            raise box["error"]
+        return box["value"]
+
+
+class Agent(RunControl):
+    def __init__(self, llm, settings, events: EventSink, world=None,
+                 execute: Callable[[Action, tuple[int, int] | None], None] | None = None,
+                 is_dialog: Callable[[], bool] | None = None, sleep: Callable[[float], None] | None = None):
+        super().__init__()
+        self.llm, self.settings, self.events = llm, settings, events
+        self.world = world
+        self._owns_world = False
+        self.execute = execute or executor.do
+        self.is_dialog = is_dialog or uia.is_dialog_foreground
+        self.sleep = sleep or time.sleep
+        self._task_app: str | None = None  # process of the app this command works in
+        self._focus_failure: tuple[int | None, int | None, str] | None = None
 
     # ------------------------------------------------------------------ prompt
     def _profile(self) -> str:
@@ -300,32 +331,6 @@ class Agent:
             img.convert("RGB").save(buf, format="JPEG", quality=85, subsampling=0, optimize=True)
             mime = "image/jpeg"
         return f"data:{mime};base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-
-    def _chat(self, messages, **kwargs):
-        """Return promptly on stop and cancel a remote request owned by this call."""
-        box: dict = {}
-        cancel = threading.Event()
-        if getattr(self.llm, "remote", False):
-            kwargs["cancel"] = cancel
-
-        def call():
-            try:
-                box["value"] = self.llm.chat(messages, **kwargs)
-            except BaseException as e:  # re-raised on the agent thread
-                box["error"] = e
-
-        worker = threading.Thread(target=call, daemon=True, name="agent-llm")
-        worker.start()
-        while worker.is_alive():
-            worker.join(0.05)
-            if self._stop.is_set():
-                cancel.set()
-                raise _Stopped()
-        if self._stop.is_set():
-            raise _Stopped()
-        if "error" in box:
-            raise box["error"]
-        return box["value"]
 
     # ------------------------------------------------------------------ task window
     def begin_command(self) -> None:

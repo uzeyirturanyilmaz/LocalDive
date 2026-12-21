@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('client', 'host', 'local')]
@@ -8,8 +8,18 @@ param(
     [switch]$Dev
 )
 
-$ErrorActionPreference = 'Stop'
+$installerPath = $PSCommandPath
 $root = Split-Path -Parent $PSScriptRoot
+# Windows PowerShell 5.1 assumes ANSI for scripts without a BOM.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $source = Get-Content -LiteralPath $installerPath -Raw -Encoding UTF8
+    $body = [regex]::Split($source, '(?m)^# Install body\r?$', 2)[1]
+    . ([scriptblock]::Create($body))
+    return
+}
+
+# Install body
+$ErrorActionPreference = 'Stop'
 $tools = Join-Path $root 'tools'
 $scratch = Join-Path $root '.cloudex-tmp'
 $python = Join-Path $root '.venv\Scripts\python.exe'
@@ -52,12 +62,16 @@ function Get-VerifiedFile {
 }
 
 function Install-Models {
-    param([string]$Directory, [string]$Repo, [string]$Revision, [string[]]$Files, [hashtable]$SmallHashes = @{})
+    param([string]$Directory, [string]$Repo, [string]$Revision, [string[]]$Files,
+        [hashtable]$SmallHashes = @{}, [hashtable]$ExpectedSizes = @{})
     $hf = 'https://huggingface.co'
     $tree = Invoke-RestMethod -Uri "$hf/api/models/$Repo/tree/$Revision" -TimeoutSec 30
     foreach ($file in $Files) {
         $entry = $tree | Where-Object { $_.path -ceq $file } | Select-Object -First 1
         if (-not $entry -or $entry.size -le 0) { throw "Hugging Face dosya bilgisi bulunamadı ($Repo/$file)" }
+        if ($ExpectedSizes.ContainsKey($file) -and $entry.size -ne $ExpectedSizes[$file]) {
+            throw "Hugging Face dosya boyutu uyuşmuyor ($Repo/$file)"
+        }
         $hash = $entry.lfs.oid
         # Normal Git dosyaları için API yalnızca blob kimliğini verir.
         if (-not $hash) { $hash = $SmallHashes[$file] }
@@ -134,8 +148,11 @@ try {
         Write-Host 'Model dosyaları kontrol ediliyor.'
         Install-Models 'models\qwen3-vl-8b' 'Qwen/Qwen3-VL-8B-Instruct-GGUF' 'f982a07559d4a2f6c8744d840bf6fccab30eea96' @(
             'Qwen3VL-8B-Instruct-Q4_K_M.gguf', 'mmproj-Qwen3VL-8B-Instruct-F16.gguf')
-        Install-Models 'models\gui-owl-1.5-4b' 'mradermacher/GUI-Owl-1.5-4B-Instruct-GGUF' 'f77e8a457158e773d9f3135ff0cac5811878d3b7' @(
-            'GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf', 'GUI-Owl-1.5-4B-Instruct.mmproj-f16.gguf')
+        Install-Models 'models\ui-venus-2-9b' 'bartowski/UI-Venus-2-9B-GGUF' '3d2022e8bbe1fb95f12ca530a9d6ef063807d593' @(
+            'UI-Venus-2-9B-Q4_K_M.gguf', 'mmproj-UI-Venus-2-9B-f16.gguf') -ExpectedSizes @{
+            'UI-Venus-2-9B-Q4_K_M.gguf' = 5910782752
+            'mmproj-UI-Venus-2-9B-f16.gguf' = 918165664
+        }
         Install-Models 'models\whisper-large-v3-turbo' 'deepdml/faster-whisper-large-v3-turbo-ct2' '4df90f75321148c3a29a9e2351b7ddf8f5b115a8' @(
             'model.bin', 'config.json', 'preprocessor_config.json', 'tokenizer.json', 'vocabulary.json') @{
             'config.json' = 'b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e'
@@ -153,7 +170,7 @@ try {
             Write-Warning 'Sunucu bulunamadı. İki bilgisayarda aynı Tailscale hesabıyla oturum açıldığını ve ana bilgisayarın açık olduğunu kontrol edin.'
             $flags = if ($NoShortcut) { ' -NoShortcut' } else { '' }
             if ($Dev) { $flags += ' -Dev' }
-            Write-Host "Yeniden denemek için: powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$($MyInvocation.MyCommand.Path)`" -Role client$flags"
+            Write-Host "Yeniden denemek için: powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$installerPath`" -Role client$flags"
         }
     }
     $configure = @'

@@ -46,7 +46,7 @@ class RequestError(Exception):
 class ModelHost:
     def __init__(self, settings, *, llm=None, whisper=None, clock=time.monotonic,
                  idle_s=600, ready_timeout=300, gpu_probe=nvidia_gpu):
-        self.settings = replace(settings, role="local")
+        self.settings = replace(settings, role="local", models=dict(settings.models))
         self.llm = llm if llm is not None else LLM(self.settings, log_output=False)
         self.whisper = whisper if whisper is not None else WhisperEngine()
         self.clock, self.idle_s, self.ready_timeout = clock, idle_s, ready_timeout

@@ -5,12 +5,16 @@ import subprocess
 from localdive.config import ROOT
 
 
-def test_powershell_scripts_parse_and_have_utf8_bom():
+def test_powershell_scripts_parse_and_use_supported_utf8_encoding():
     scripts = sorted((ROOT / "scripts").glob("*.ps1"))
     assert {"install.ps1", "doctor.ps1", "update.ps1", "uninstall-host.ps1"} <= {p.name for p in scripts}
     for script in scripts:
         raw = script.read_bytes()
-        assert raw.startswith(codecs.BOM_UTF8), script
+        if script.name == "install.ps1":
+            assert not raw.startswith(codecs.BOM_UTF8)
+            assert b"Get-Content -LiteralPath $installerPath -Raw -Encoding UTF8" in raw
+        else:
+            assert raw.startswith(codecs.BOM_UTF8), script
         raw.decode("utf-8-sig")
 
     parsed = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", """

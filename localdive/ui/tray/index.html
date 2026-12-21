@@ -63,8 +63,8 @@ kbd{font:12px "Segoe UI";border:1px solid #ffffff50;border-radius:4px;padding:1p
 <div class="row" id="meta"></div>
 <div id="server" hidden></div>
 <div class="label">Model</div>
-<button class="entry model" data-model="qwen3-vl-8b" aria-pressed="false"><span>Kaliteli<small>Qwen3-VL 8B</small></span></button>
-<button class="entry model" data-model="gui-owl-1.5-4b" aria-pressed="false"><span>Hızlı<small>GUI-Owl 4B</small></span></button>
+<button class="entry model" data-model="ui-venus-2-9b" aria-pressed="false"><span>Kaliteli<small>UI-Venus 9B</small></span></button>
+<button class="entry model" data-model="qwen3-vl-8b" aria-pressed="false"><span>Yedek<small>Qwen3-VL 8B</small></span></button>
 <div class="label">Konuşma dili</div>
 <button class="entry model language" data-language="tr" aria-pressed="false"><span>Türkçe<small>Türkçe + İngilizce</small></span></button>
 <button class="entry model language" data-language="en" aria-pressed="false"><span>English<small>Yalnızca İngilizce</small></span></button>
@@ -113,14 +113,15 @@ document.querySelectorAll('.language').forEach(b=>{b.insertAdjacentHTML('afterbe
 
 const fmt=(n,d)=>n.toFixed(d).replace('.',',')
 function renderMeta(){
- const model=T.model||'—'
+ const selected=[...document.querySelectorAll('.model:not(.language)')].find(b=>
+  [b.dataset.model,b.querySelector('small').textContent.toLowerCase()].includes(T.model.toLowerCase()))
+ const model=selected?selected.querySelector('small').textContent:(T.model||'—')
  const lat=T.latency==null?'—':fmt(T.latency/1000,1)+' sn / işlem'
  const gpu=T.used==null?'GPU —':'GPU '+fmt(T.used/1024,1)+' / '+Math.round(T.total/1024)+' GB'
  $('meta').innerHTML=[['chip',model],['bolt',lat],['pc',gpu]].map(([i,v])=>'<span>'+icon(i)+'<span style="border:0;font-size:12px"></span></span>').join('')
  $('meta').querySelectorAll('span>span').forEach((el,i)=>el.textContent=[model,lat,gpu][i])
  document.querySelectorAll('.model:not(.language)').forEach(b=>{
-  const key=b.dataset.model.split('-')[0]
-  b.setAttribute('aria-pressed',!!T.model&&T.model.toLowerCase().includes(key))
+  b.setAttribute('aria-pressed',b===selected)
  })
 }
 function refresh(){

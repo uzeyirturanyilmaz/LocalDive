@@ -55,7 +55,8 @@ def test_observe_reads_only_foreground_window_title(monkeypatch):
 
 
 def test_runner_refuses_confirms(monkeypatch, tmp_path, capsys):
-    settings = load_settings()
+    settings = load_settings(tmp_path / "settings.json")
+    settings.engine = "classic"
     llm = object()
     answers = []
     closed = []

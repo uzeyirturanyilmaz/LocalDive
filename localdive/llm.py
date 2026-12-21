@@ -167,7 +167,8 @@ class LLM:
             return list(self._command)
         m = self.settings.current
         return [str(self.server_exe), "-m", str(m.gguf), "--mmproj", str(m.mmproj), "-ngl", "99", "-fa", "on",
-                "-c", str(self.settings.ctx), "--jinja", "--host", "127.0.0.1", "--port", str(self.settings.llm_port)]
+                "-c", str(m.ctx), "--parallel", "2", "--kv-unified", "--jinja",
+                "--host", "127.0.0.1", "--port", str(self.settings.llm_port)]
 
     def _spawn(self) -> None:
         if self.log_output:
@@ -295,11 +296,14 @@ class LLM:
     # ---- inference
     def chat(self, messages: list[dict], schema: dict | None = None, max_tokens: int = 256,
              timeout: float = 120, temperature: float = 0.0,
-             *, cancel: threading.Event | None = None) -> tuple[str, dict]:
+             *, cancel: threading.Event | None = None, thinking: bool | None = False) -> tuple[str, dict]:
         if not self.external and (self._restarting or not self._alive()):
             self._restart_in_background()
             raise LLMError(RESTARTING)
-        body = {"messages": messages, "temperature": temperature, "max_tokens": max_tokens, "cache_prompt": True}
+        body = {"messages": messages, "temperature": temperature, "max_tokens": max_tokens,
+                "cache_prompt": True, "reasoning_format": "none"}
+        if thinking is not None:
+            body["chat_template_kwargs"] = {"enable_thinking": thinking}
         if schema is not None:
             body["response_format"] = {"type": "json_object", "schema": schema}
         encoded = json.dumps(body).encode("utf-8")
@@ -309,6 +313,14 @@ class LLM:
                 if error := self.remote_error():
                     raise LLMError(error)
                 data = self._remote_chat(encoded, timeout, cancel)
+            elif cancel is not None:
+                conn = GatewayConnection(self.base_url)
+                try:
+                    data = conn.request("/v1/chat/completions", body=encoded, timeout=timeout, cancel=cancel)
+                except GatewayError as exc:
+                    raise LLMError(str(exc)) from exc
+                finally:
+                    conn.close()
             else:
                 req = urllib.request.Request(self.base_url + "/v1/chat/completions", encoded,
                                              {"Content-Type": "application/json"})
@@ -324,7 +336,10 @@ class LLM:
         except ValueError as e:
             raise LLMError("Model geçersiz yanıt verdi") from e
         try:
-            content = data["choices"][0]["message"]["content"] or ""
+            message = data["choices"][0]["message"]
+            content = message.get("content") or ""
+            if reasoning := message.get("reasoning_content"):
+                content = f"<think>\n{reasoning}\n</think>\n\n{content}"
         except (KeyError, IndexError, TypeError) as e:
             raise LLMError("Model geçersiz yanıt verdi") from e
         timings = dict(data.get("timings") or {})

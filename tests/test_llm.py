@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from localdive.config import ROOT, load_settings
+from localdive.config import Settings, load_settings
 from localdive.llm import LLM, LLMError
 
 FAKE = Path(__file__).parent / "fake_llama_server.py"
@@ -19,7 +19,7 @@ def free_port():
 
 @pytest.fixture
 def llm(tmp_path):
-    s = load_settings()
+    s = Settings()
     s.llm_port = free_port()
     m = LLM(s, command=[sys.executable, str(FAKE), "--port", str(s.llm_port)],
             log_path=tmp_path / "llama.log", start_timeout=20)

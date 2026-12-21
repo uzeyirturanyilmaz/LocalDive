@@ -9,6 +9,7 @@ import ast
 import base64
 import io
 import json
+import os
 import re
 import urllib.request
 
@@ -31,6 +32,8 @@ MAI_TOOLS = [{"type": "function", "function": {
 
 
 def jpeg(img) -> str:
+    if width := int(os.environ.get("ARENA_WIDTH", 0)):
+        img = img.resize((width, round(width * img.size[1] / img.size[0])), 1)
     buf = io.BytesIO()
     img.convert("RGB").save(buf, "JPEG", quality=92, subsampling=0)
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
@@ -232,6 +235,8 @@ def ask(port, adapter, messages, max_tokens=2000, timeout=90):
         body["tools"], body["parallel_tool_calls"] = adapter.tools, True
     else:
         body["reasoning_format"] = "none"
+    if os.environ.get("ARENA_THINK"):  # "0"/"1": the chat template's extra thinking mode
+        body["chat_template_kwargs"] = {"enable_thinking": os.environ["ARENA_THINK"] == "1"}
     req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:

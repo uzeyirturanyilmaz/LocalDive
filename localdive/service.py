@@ -215,7 +215,8 @@ class Service:
             self._send({"type": P.CONFIRM, "id": rid, "kind": payload.get("kind", "action"),
                         "label": payload.get("label", ""), "text": payload.get("text"),
                         "timeout_s": timeout})
-            t = threading.Timer(float(self.settings.confirm_timeout_s), self._confirm_timeout, (rid,))
+            timer_s = timeout if self.settings.engine == "pilot" else self.settings.confirm_timeout_s
+            t = threading.Timer(float(timer_s), self._confirm_timeout, (rid,))
             t.daemon = True
             t.start()
         elif type == "error":
@@ -437,13 +438,17 @@ class Service:
             foreground = getattr(snapshot, "foreground", None)
             if foreground is None:
                 foreground = next((w for w in getattr(snapshot, "windows", ()) if w.focused), None)
-            decision = route(cmd, self.llm, {
+            routing_context = {
                 "foreground_title": foreground.title if foreground else "",
                 "foreground_app": getattr(foreground, "process", "") if foreground else "",
                 "previous_command": self._prev_command,
-                "default_browser": _default_browser(),
                 "recent": list(self._session),
-            })
+            }
+            if self.settings.engine == "pilot":
+                routing_context["engine"] = "pilot"
+            else:
+                routing_context["default_browser"] = _default_browser()
+            decision = route(cmd, self.llm, routing_context)
             if decision.intent == "task":
                 self._prev_command = cmd
             metrics.update(intent=decision.intent, t_route_done=time.monotonic())
@@ -508,7 +513,8 @@ class Service:
         hint = (decision.task_text or "").strip()
         if hint and hint.casefold().strip(" .") != said_text.casefold().strip(" ."):
             task += f"\n(Possible meaning, in case speech recognition misheard a word: {hint})"
-        calls = decision.tool_calls
+        pilot = self.settings.engine == "pilot"
+        calls = [] if pilot else decision.tool_calls
         if decision.creative:
             draft = answer(self.llm, said_text, list(self._history), creative=True)
             if not draft:
@@ -524,7 +530,7 @@ class Service:
             if self._cancelled.is_set():
                 return
             self._set_state(P.UYGULUYOR)
-        run_tools = getattr(self.agent, "run_tools", None)
+        run_tools = None if pilot else getattr(self.agent, "run_tools", None)
         if decision.needs_vision:
             # The agent that sees the screen types; typing blind first would type the text twice.
             calls = [call for call in calls if call["name"] != "type_text"]
@@ -559,11 +565,14 @@ class Service:
         if not self._cancelled.is_set():
             if self.store is None:
                 note = self._session_note()
-                result = self.agent.run(task, said_text, extra_context=note) if note else self.agent.run(task, said_text)
+                result = self.agent.run(task, said_text, extra_context=note) if note or pilot else self.agent.run(task, said_text)
             else:
                 result = self._run_with_learning(task, said_text)
             if result is not None and hasattr(result, "ok"):
                 self._outcome = ("tamamlandı" if result.ok else "olmadı") + f" ({result.reason})"
+                with self._lock:
+                    if pilot and result.reason and not self._cancelled.is_set():
+                        self._send({"type": P.REPLY, "text": result.reason, "lang": decision.lang})
 
     def _watch_worker(self) -> None:
         with self._lock:
@@ -600,7 +609,8 @@ class Service:
 
         if self._cancelled.is_set():
             return None
-        result = self.agent.run(cmd, said_text, extra_context=context)
+        extra = context([cmd.split("\n", 1)[0]]) if self.settings.engine == "pilot" else context
+        result = self.agent.run(cmd, said_text, extra_context=extra)
 
         def record():
             run_id = self.store.record_run(cmd, result)
@@ -832,6 +842,7 @@ def main() -> None:
     threading.excepthook = _log_thread_exception
 
     from .agent.loop import Agent
+    from .agent.pilot import Pilot
     from .agent.world import World
     from .speech import Speech
 
@@ -843,7 +854,8 @@ def main() -> None:
         # Keep SQLite and its thread-local A/B assignments on the same thread.
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="learning-store") as store_executor, World() as world:
             store = store_executor.submit(Store).result()
-            svc = Service(settings, llm, Speech, lambda ev: Agent(llm, settings, ev, world=world),
+            engine = Pilot if settings.engine == "pilot" else Agent
+            svc = Service(settings, llm, Speech, lambda ev: engine(llm, settings, ev, world=world),
                           store=store, esc_probe=_esc_pressed, store_executor=store_executor)
             try:
                 svc.start()

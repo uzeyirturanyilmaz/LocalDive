@@ -80,8 +80,8 @@ class FakeAgent:
     def close(self): pass
 
 
-def make(mode="plain", **kw):
-    s = Settings(confirm_timeout_s=0.3)
+def make(mode="plain", *, engine="classic", **kw):
+    s = Settings(engine=engine, confirm_timeout_s=0.3)
     holder = {}
 
     def factory(ev):
@@ -148,7 +148,7 @@ def test_command_flow_events(svc_plain):
     assert c.states()[-2:] == ["uyguluyor", "bosta"]
     assert t.index("plan") < t.index("step")
     st = next(m for m in c.log if m["type"] == "status")
-    assert st["gpu_total_mb"] == 12000 and st["model"] == "qwen3-vl-8b"
+    assert st["gpu_total_mb"] == 12000 and st["model"] == "ui-venus-2-9b"
 
 
 def test_confirm_timeout_cancels():
@@ -319,9 +319,9 @@ def test_set_model_saves_and_reports():
     svc, _ = make()
     try:
         c = Client(svc)
-        c.send(type="set_model", name="gui-owl-1.5-4b")
-        m = c.pump(lambda m: m["type"] == "status" and m["model"] == "gui-owl-1.5-4b", 3)
-        assert m and svc.llm.switched == ["gui-owl-1.5-4b"] and svc.saved
+        c.send(type="set_model", name="qwen3-vl-8b")
+        m = c.pump(lambda m: m["type"] == "status" and m["model"] == "qwen3-vl-8b", 3)
+        assert m and svc.llm.switched == ["qwen3-vl-8b"] and svc.saved
     finally:
         svc.close()
 
@@ -407,7 +407,7 @@ def test_run_records_and_reflects():
     store.add_lesson.side_effect = lambda *args: saved.set()
     store.update_statuses.side_effect = update_statuses
     agent = SimpleNamespace(world=SimpleNamespace(snapshot=lambda: snapshot), run=run, stop=lambda: None)
-    svc = Service(Settings(), llm, FakeSpeech, lambda _: agent, store=store,
+    svc = Service(Settings(engine="classic"), llm, FakeSpeech, lambda _: agent, store=store,
                   metrics_path=service.ROOT / ".cloudex-tmp" / "test-service-metrics.jsonl")
     try:
         svc.submit(first.command)
@@ -719,5 +719,29 @@ def test_session_memory_reaches_router_and_agent():
         assert seen[0] == [] and "Spotify'da Ahmet Kaya ara" in seen[1][0]
         assert "Spotify'da Ahmet Kaya ara" in agent.contexts[1]
         assert agent.runs[1] == "Üçüncü şarkıyı çal"  # memory is context, not part of the command
+    finally:
+        svc.close()
+
+
+def test_pilot_service_preserves_utterance_and_displays_call_user(tmp_path):
+    svc, agent = make(engine="pilot", metrics_path=tmp_path / "metrics.jsonl")
+    utterance = "Not Defteri'ne bir şir yaz"
+    hint = "Not Defteri'ne bir şiir yaz"
+    draft = "Gökyüzü\nBir kuş"
+    question = "Hangi dosyaya yazayım?"
+    svc.llm.chat = Mock(side_effect=[task_route(creative=True, task_text=hint,
+                                               tool_calls=[{"name": "type_text", "args": {}}]), (draft, {})])
+    agent.run = Mock(return_value=RunResult(False, question, utterance, [], [], 0.0))
+    try:
+        client = Client(svc)
+        try:
+            svc.submit(utterance)
+            assert client.pump(lambda m: m.get("type") == "reply" and m.get("text") == question)
+        finally:
+            client.ws.close()
+        task, said = agent.run.call_args.args
+        assert said == utterance and task.startswith(utterance + "\n")
+        assert hint in task and json.dumps(draft, ensure_ascii=False) in task
+        assert all("tools" not in str(msg).lower() for msg in svc.llm.chat.call_args_list[0].args[0])
     finally:
         svc.close()

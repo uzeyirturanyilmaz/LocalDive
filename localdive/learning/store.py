@@ -201,11 +201,15 @@ class Store:
                 boundary = next_steps[0].action
                 succeeded = next_index == index + 1 and boundary is not None and boundary.kind == "done"
             actions = [asdict(step.action) for step in steps
-                       if step.action.kind not in {"done", "fail"}]
+                       if step.action.kind not in {"done", "fail", "note"}]
             if len(actions) < 2:
                 continue
             for action in actions:
                 action.pop("thought")
+                # Preserve the identity of recipes saved before Pilot added these fields.
+                for field, default in (("end", None), ("amount", 0), ("repeat", 1)):
+                    if action[field] == default:
+                        del action[field]
             subgoal = result.plan[index] if 0 <= index < len(result.plan) else command
             key = (subgoal, json.dumps(actions, ensure_ascii=False, sort_keys=True))
             if key in seen:

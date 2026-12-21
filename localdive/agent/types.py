@@ -15,6 +15,9 @@ class Action:
     target: str = ""
     thought: str = ""
     element: int | None = None  # id from the UI Automation element list, instead of x/y
+    end: tuple[int, int] | None = None
+    amount: int = 0
+    repeat: int = 1
 
 
 @dataclass

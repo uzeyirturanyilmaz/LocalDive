@@ -1,0 +1,326 @@
+"""Screenshot-driven UI-Venus agent with checked mouse and keyboard actions."""
+from __future__ import annotations
+
+import base64
+import io
+import re
+import threading
+import time
+from dataclasses import replace
+
+from . import brake, hands, screen, uia, venus
+from .loop import RunControl, STOPPED, _Stopped
+from .types import RunResult, StepRecord
+from .world import World
+
+WALL_CLOCK_S = 3600
+DECLINED = "Onay verilmedi; durdum."
+WINDOW_CHANGED = "Ön plandaki pencere değişti. Dizinin kalan adımları uygulanmadı."
+POINT_ACTIONS = brake.CLICK | {"mouse_up", "hover"}
+LABELS = {
+    "click": "Tıkla", "double_click": "Çift tıkla", "triple_click": "Üç kez tıkla",
+    "right_click": "Sağ tıkla", "middle_click": "Orta tuşla tıkla", "hover": "İmleci taşı",
+    "drag": "Sürükle", "scroll": "Kaydır", "type": "Yaz", "hotkey": "Tuşlara bas",
+    "key_down": "Tuşları basılı tut", "key_up": "Tuşları bırak", "mouse_down": "Fare tuşunu basılı tut",
+    "mouse_up": "Fare tuşunu bırak", "wait": "Bekle", "note": "Not al",
+}
+THOUGHT = re.compile(r"(<think(?:ing)?>)(.*?)(</think(?:ing)?>)", re.S)
+
+
+def _image(frame, role):
+    buf = io.BytesIO()
+    frame.convert("RGB").save(buf, "JPEG", quality=92 if role == "local" else 85, subsampling=0)
+    return {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,"
+            + base64.b64encode(buf.getvalue()).decode("ascii")}}
+
+
+def _messages(command, history, current, feedback, notes, context, vision_tokens):
+    system = venus.SYSTEM_PROMPT.replace("{user_task}", command)
+    out = [{"role": "system", "content": system}]
+    body = "\n".join(filter(None, [
+        "Notes so far:\n" + "\n".join(notes) if notes else "",
+        "Last action: " + feedback if feedback else "",
+        context if not history else "",
+    ]))
+    # Estimate vision tokens separately from the JPEG transport bytes.
+    budget = 4 * (24000 - vision_tokens * (1 + min(len(history), 2)))
+    size = len(system) + len(body) + sum(len(raw) + len(turn_text) for raw, _, turn_text in history)
+    for i, (raw, image, turn_text) in enumerate(history):
+        if size > budget and i < len(history) - 2:
+            def last_sentence(match):
+                sentence = re.split(r"(?<=[.!?])\s+|\n+", match[2].strip())[-1]
+                return match[1] + sentence + match[3]
+
+            shortened = THOUGHT.sub(last_sentence, raw)
+            size -= len(raw) - len(shortened)
+            raw = shortened
+        content = [{"type": "text", "text": turn_text or "Earlier screenshot omitted."}]
+        if image is not None:
+            content.insert(0, image)
+        out.extend(({"role": "user", "content": content}, {"role": "assistant", "content": raw}))
+    out.append({"role": "user", "content": [current, {"type": "text", "text": body or "Current screenshot."}]})
+    return out
+
+
+def _window_id(window):
+    return window.hwnd if window else None
+
+
+class Pilot(RunControl):
+    def __init__(self, llm, settings, events, world=None, confirm_timeout=None, *, input_device=None,
+                 hit_test=None, focused=None, is_dialog=None, cursor_pos=None):
+        super().__init__()
+        self.llm, self.settings, self.events = llm, settings, events
+        self.world, self._owns_world = world, False
+        self.confirm_timeout = confirm_timeout
+        self.hands = input_device if input_device is not None else hands.Hands(self._stop)
+        self.hit_test = hit_test or uia.element_at
+        self.focused = focused or brake.focused_element
+        self.is_dialog = is_dialog or uia.is_dialog_foreground
+        self.cursor_pos = cursor_pos or hands.cursor
+
+    def begin_command(self):
+        self._stop.clear()
+        self._resume.set()
+
+    def stop(self):
+        super().stop()
+        self.hands.release()
+
+    def close(self):
+        self.stop()
+        super().close()
+
+    def _ready(self):
+        self._resume.wait()
+        if self._stop.is_set():
+            raise _Stopped()
+
+    def _wait(self, seconds):
+        if self._stop.wait(seconds):
+            raise _Stopped()
+
+    def _frame(self):
+        deadline = time.monotonic() + 2.5
+        while (frame := self.world.snapshot().frame) is None:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Ekran görüntüsü alınamadı.")
+            self._wait(0.05)
+        return frame
+
+    def _settle(self):
+        deadline = time.monotonic() + 2.5
+        self._wait(0.25)
+        last = self.world.snapshot().frame
+        stable = time.monotonic()
+        while time.monotonic() < deadline:
+            self._wait(0.05)
+            frame = self.world.snapshot().frame
+            if frame is None or last is None or screen.changed(last, frame, threshold=0.6):
+                stable = time.monotonic()
+            last = frame
+            if time.monotonic() - stable >= 0.3:
+                break
+
+    def _review(self, action, said, point, previous_click):
+        snap = self.world.snapshot()
+        foreground = snap.foreground
+        hit = self.hit_test(*point) if point is not None and action.kind in brake.CLICK else None
+        point_window = self.world.window_at(*point) if point is not None and action.kind in brake.CLICK else None
+        focused = self.focused() if action.kind == "type" else None
+        clicked = previous_click if previous_click and _window_id(previous_click.window) == _window_id(foreground) else None
+        verdict = brake.check(
+            action, said, foreground=foreground, point=point, point_window=point_window,
+            hit=hit, focused=focused, clicked=clicked, held_keys=self.hands.held_keys,
+            dialog=action.kind in brake.CLICK and self.is_dialog(),
+            blocked_apps={str(a).casefold() for a in self.settings.blocked_apps},
+        )
+        identity = (_window_id(foreground), _window_id(point_window), hit, focused)
+        return verdict, hit, identity
+
+    def _sequence(self, actions, raw, said, records, notes, clicked, frame):
+        feedback = []
+        refusal = False
+        executed = False
+        expected = _window_id(self.world.snapshot().foreground)
+
+        def pixel(x, y):
+            return round(x * (frame.width - 1) / 999), round(y * (frame.height - 1) / 999)
+
+        terminal = None
+        for i, action in enumerate(actions):
+            self._ready()
+            if _window_id(self.world.snapshot().foreground) != expected:
+                feedback.append(WINDOW_CHANGED)
+                refusal = True
+                break
+            if action.kind in {"done", "fail"}:
+                terminal = action
+                break
+            started = time.monotonic()
+            point = None
+            if action.kind in POINT_ACTIONS:
+                point = pixel(action.x, action.y) if action.x is not None else self.cursor_pos()
+            verdict, hit, identity = self._review(action, said, point, clicked)
+            name = hit.name if hit else ""
+            status, reason = "executed", ""
+            if verdict.kind == "block":
+                status, reason = "blocked", verdict.reason
+            elif verdict.kind in {"confirm", "confirm_text"}:
+                text = action.text if verdict.kind == "confirm_text" else None
+                approved = self._ask("text" if text is not None else "action", verdict.reason, text,
+                                     timeout=self.confirm_timeout)
+                if not approved:
+                    if self._stop.is_set():
+                        raise _Stopped()
+                    status, reason = "declined", DECLINED
+                else:
+                    self._ready()
+                    current, _, target = self._review(action, said, point, clicked)
+                    if target != identity:
+                        status, reason = "blocked", "Onay sırasında hedef değişti."
+                    elif current.kind == "block":
+                        status, reason = "blocked", current.reason
+                    else:
+                        status = "confirmed"
+            if status in {"executed", "confirmed"}:
+                self._ready()
+                if _window_id(self.world.snapshot().foreground) != expected:
+                    status, reason = "blocked", WINDOW_CHANGED
+            index = len(records) + 1
+            label = LABELS[action.kind] + (f" · {name}" if name else "")
+            moved = None
+            if status in {"executed", "confirmed"}:
+                self.events.emit("step", label=label, index=index,
+                                 target={"x": point[0], "y": point[1]} if point else None)
+                if action.kind == "note":
+                    notes.append(action.text)
+                    feedback.append("Not kaydedildi.")
+                elif action.kind == "wait":
+                    self._wait(1.5)
+                    self._settle()
+                    feedback.append("Ekranın oturması beklendi.")
+                else:
+                    before = self._frame()
+                    def same_window():
+                        return (_window_id(self.world.snapshot().foreground) == expected and
+                                (action.kind not in brake.CLICK or
+                                 _window_id(self.world.window_at(*point)) == identity[1]))
+
+                    completed = self.hands.execute(
+                        action, point, pixel(*action.end) if action.end else None,
+                        same_window=same_window,
+                    )
+                    self._settle()
+                    moved = screen.changed(before, self._frame(), threshold=0.6)
+                    if completed is False:
+                        status, reason = "blocked", "Hedef pencere değişti. Eylem tamamlanmadı."
+                    else:
+                        executed = True
+                    if completed is not False and action.kind in hands.CLICKS:
+                        clicked = (replace(hit, window=self.world.snapshot().foreground) if hit and not hit.window
+                                   else hit)
+                    elif action.kind not in {"hover", "key_up", "mouse_up"} and not (
+                            action.kind == "hotkey" and set(action.keys) == {"ctrl", "a"}):
+                        clicked = None
+            records.append(StepRecord(index, raw, replace(action, target=name), status, reason,
+                                      (time.monotonic() - started) * 1000, moved, 0))
+            if status == "declined":
+                return "declined", refusal, executed, clicked, None
+            if status == "blocked":
+                feedback.append("Eylem reddedildi: " + reason)
+                refusal = True
+                break
+            if action.kind not in {"wait", "note"}:
+                feedback.append(label + " uygulandı." + (" Ekranda hiçbir şey değişmedi." if moved is False else ""))
+            window = _window_id(self.world.snapshot().foreground)
+            expected_change = action.kind in hands.CLICKS or action.kind == "mouse_up" or (
+                action.kind in {"hotkey", "key_down", "key_up"} and bool({"enter", "win"} & set(action.keys))) or (
+                action.kind == "type" and any(c in action.text for c in "\r\n"))
+            if window != expected and (i < len(actions) - 1 or not expected_change):
+                feedback.append(WINDOW_CHANGED)
+                refusal = True
+                break
+        return "\n".join(feedback), refusal, executed, clicked, terminal
+
+    def _drive(self, command, said, records, context):
+        history, notes = [], []
+        feedback, previous, repeated, invalid = "", None, 0, 0
+        refused = executed = asked_again = False
+        clicked = None
+        for _ in range(self.settings.max_steps):
+            self._ready()
+            frame = self._frame()
+            foreground = _window_id(self.world.snapshot().foreground)
+            image = _image(frame, self.settings.role)
+            vision_tokens = max(1, frame.width * frame.height // (28 * 28))
+            messages = _messages(command, history, image, feedback, notes, context, vision_tokens)
+            raw, _ = self._chat(messages, max_tokens=2000, thinking=None, cancel=self._stop)
+            raw = venus.complete_thought(raw)
+            actions = venus.parse(raw)
+            prior_text = feedback if history else context
+            history.append((raw, image, prior_text))
+            if len(history) > 2:
+                history[-3] = (history[-3][0], None, history[-3][2])
+            if not actions:
+                invalid += 1
+                feedback = "Yanıt geçerli bir eylem değildi. Tek bir geçerli <action> yaz."
+                if invalid == 3:
+                    return False, "Model art arda üç geçerli eylem üretemedi."
+                continue
+            invalid = 0
+            if len(actions) == 1 and actions[0].kind in {"done", "fail"}:
+                terminal = actions[0]
+            elif _window_id(self.world.snapshot().foreground) != foreground:
+                refused, feedback = True, WINDOW_CHANGED
+                continue
+            else:
+                feedback, blocked, acted, clicked, terminal = self._sequence(actions, raw, said, records, notes, clicked, frame)
+                if feedback == "declined":
+                    return False, DECLINED
+                if blocked or acted:
+                    refused = blocked
+                executed |= acted
+            if terminal is not None:
+                if terminal.kind == "fail":
+                    return False, terminal.text
+                if not refused and executed:
+                    return True, terminal.text or "Görev tamamlandı."
+                if asked_again:
+                    return False, "Görevin tamamlandığını doğrulayamadım. Son eylemler reddedildi veya uygulanmadı."
+                asked_again = True
+                feedback = (feedback + "\nSon eylem reddedildi veya henüz hiçbir eylem uygulanmadı. "
+                            "Ekranı kontrol et, gerekiyorsa başka bir eylem dene.")
+                continue
+            unchanged = not screen.changed(frame, self._frame(), threshold=0.6)
+            repeated = (repeated + 1 if actions == previous else 1) if unchanged else 0
+            previous = actions
+            if repeated >= 5:
+                return False, "Aynı eylemler beş kez tekrarlandı ve ekran değişmedi."
+            if repeated >= 3:
+                feedback += "\nAynı eylemler tekrarlandı ve ekran değişmedi. Farklı bir yol dene."
+        return False, "Adım sınırına ulaşıldı."
+
+    def run(self, command, said_text=None, extra_context=""):
+        start = time.monotonic()
+        records, plan = [], [command.split("\n", 1)[0]]
+        timer = threading.Timer(WALL_CLOCK_S, self.stop)
+        timer.daemon = True
+        timer.start()
+        try:
+            self._ready()
+            if self.world is None:
+                self.world, self._owns_world = World().start(), True
+            self.events.emit("plan", steps=plan.copy(), current=0)
+            context = extra_context(plan) if callable(extra_context) else extra_context
+            ok, reason = self._drive(command, command if said_text is None else said_text, records, context)
+        except _Stopped:
+            ok, reason = False, "60 dakikalık süre doldu." if time.monotonic() - start >= WALL_CLOCK_S else STOPPED
+        except Exception as exc:
+            ok, reason = False, getattr(exc, "message", None) or str(exc)
+            self.events.emit("error", message=reason)
+        finally:
+            timer.cancel()
+            self.hands.release()
+        self.events.emit("done", ok=ok, reason=reason)
+        return RunResult(ok, reason, command, records, plan, time.monotonic() - start)

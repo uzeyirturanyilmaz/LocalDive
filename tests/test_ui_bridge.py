@@ -1,4 +1,4 @@
-﻿"""Feeds every protocol message to the overlay page (headless) and checks the DOM."""
+"""Feeds every protocol message to the overlay page (headless) and checks the DOM."""
 import json
 import sys
 from pathlib import Path
@@ -290,9 +290,10 @@ def test_tray_page_maps_messages():
     assert "2 / 2" in _js(page, "document.getElementById('step').textContent")
     assert "GPU 9,4 / 12 GB" in _js(page, "document.getElementById('meta').textContent")
     assert _js(page, "document.querySelector('.model[data-model=\"qwen3-vl-8b\"]').getAttribute('aria-pressed')") == "true"
-    _js(page, "document.querySelector('.model[data-model=\"gui-owl-1.5-4b\"]').click(); 0")
+    _js(page, "document.querySelector('.model[data-model=\"ui-venus-2-9b\"]').click(); 0")
     sent = json.loads(_js(page, "JSON.stringify(LD.outbox)"))
-    assert {"type": "set_model", "name": "gui-owl-1.5-4b"} in sent
+    assert {"type": "set_model", "name": "ui-venus-2-9b"} in sent
+    assert _js(page, "document.querySelector('.model[aria-pressed=true]').dataset.model") == "ui-venus-2-9b"
     _js(page, "document.getElementById('stop').click(); 0")
     assert {"type": "stop"} in json.loads(_js(page, "JSON.stringify(LD.outbox)"))
     _apply(page, {"type": "state", "state": "duraklatildi"})
