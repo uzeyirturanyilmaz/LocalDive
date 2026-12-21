@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import io
+import math
 import re
 import threading
 import time
@@ -25,6 +26,34 @@ LABELS = {
     "mouse_up": "Fare tuşunu bırak", "wait": "Bekle", "note": "Not al",
 }
 THOUGHT = re.compile(r"(<think(?:ing)?>)(.*?)(</think(?:ing)?>)", re.S)
+PAIR = r"([0-9]{1,3})\s*,\s*([0-9]{1,3})"
+BOX = rf"(?:\(\s*{PAIR}\s*\)|\[\s*{PAIR}\s*\])"
+POINT = re.compile(rf"{BOX}|\bx\s*=\s*([0-9]{{1,3}})\s*,\s*y\s*=\s*([0-9]{{1,3}})(?![\w.])", re.I)
+ACTION_BOX = re.compile(rf"\s*(?:Sequence\(\s*actions\s*=\s*[\[(]\s*)?"
+                        rf"(?:{'|'.join(venus.POINTER)})\(\s*box\s*=\s*{BOX}")
+GAZE_INTERVAL = 0.1
+
+
+def _pair(match):
+    return tuple(int(n) for n in match.groups() if n is not None)
+
+
+def _gaze_point(text, *, partial=False):
+    thought, tag, action = text.partition("<action>")
+    if tag:
+        match = ACTION_BOX.match(action)
+        return (_pair(match) if match else None), "act"
+    thought = re.split(r"</think(?:ing)?>", thought, maxsplit=1)[0]
+    point = None
+    for match in POINT.finditer(thought):
+        if partial and match.end() == len(text) and match[0][-1].isdigit():
+            continue  # A bare y= value can still gain more digits.
+        point = _pair(match)
+    return point, "think"
+
+
+def _pixel(frame, x, y):
+    return round(x * (frame.width - 1) / 999), round(y * (frame.height - 1) / 999)
 
 
 def _image(frame, role):
@@ -72,12 +101,15 @@ class Pilot(RunControl):
         super().__init__()
         self.llm, self.settings, self.events = llm, settings, events
         self.world, self._owns_world = world, False
+        self._known_windows: set[int] | None = None  # windows open before this task
         self.confirm_timeout = confirm_timeout
         self.hands = input_device if input_device is not None else hands.Hands(self._stop)
         self.hit_test = hit_test or uia.element_at
         self.focused = focused or brake.focused_element
         self.is_dialog = is_dialog or uia.is_dialog_foreground
         self.cursor_pos = cursor_pos or hands.cursor
+        self._gaze_last = None
+        self._gaze_time = -math.inf
 
     def begin_command(self):
         self._stop.clear()
@@ -99,6 +131,48 @@ class Pilot(RunControl):
     def _wait(self, seconds):
         if self._stop.wait(seconds):
             raise _Stopped()
+
+    def _emit_gaze(self, point, phase, certain=False):
+        self._gaze_last = point
+        self._gaze_time = time.monotonic()
+        try:
+            self.events.emit("gaze", x=point[0], y=point[1], certain=certain, phase=phase)
+        except Exception:
+            pass
+
+    def _gaze_chat(self, messages, frame):
+        pending = None
+        previous = None
+        phase = "think"
+        certain = False
+        self._wait(max(0, self._gaze_time + GAZE_INTERVAL - time.monotonic()))
+        self._emit_gaze(self._gaze_last or self.cursor_pos(), phase)
+
+        def on_text(text):
+            nonlocal previous, phase, certain, pending
+            if self._stop.is_set():
+                return
+            point, current_phase = _gaze_point(text, partial=True)
+            known = point is not None and current_phase == "act"
+            if current_phase != phase or known and not certain:
+                pending = (_pixel(frame, *point) if known else self._gaze_last, current_phase, known)
+            elif current_phase == "think" and point is not None:
+                if previous is None or math.dist(point, previous) > 12:
+                    pending = (_pixel(frame, *point), current_phase, False)
+                else:
+                    pending = None
+            if pending is not None and time.monotonic() - self._gaze_time >= GAZE_INTERVAL:
+                target, phase, certain = pending
+                self._emit_gaze(target, phase, certain)
+                previous, pending = point, None
+
+        result = self._chat(messages, max_tokens=2000, thinking=None, on_text=on_text)
+        # The final chunk may contain the box just after an earlier gaze update.
+        # Publish that target before any step can use it.
+        if pending is not None and pending[1] == "act":
+            self._wait(max(0, self._gaze_time + GAZE_INTERVAL - time.monotonic()))
+            self._emit_gaze(*pending)
+        return result
 
     def _frame(self):
         deadline = time.monotonic() + 2.5
@@ -133,6 +207,7 @@ class Pilot(RunControl):
             action, said, foreground=foreground, point=point, point_window=point_window,
             hit=hit, focused=focused, clicked=clicked, held_keys=self.hands.held_keys,
             dialog=action.kind in brake.CLICK and self.is_dialog(),
+            known_windows=self._known_windows,
             blocked_apps={str(a).casefold() for a in self.settings.blocked_apps},
         )
         identity = (_window_id(foreground), _window_id(point_window), hit, focused)
@@ -143,9 +218,6 @@ class Pilot(RunControl):
         refusal = False
         executed = False
         expected = _window_id(self.world.snapshot().foreground)
-
-        def pixel(x, y):
-            return round(x * (frame.width - 1) / 999), round(y * (frame.height - 1) / 999)
 
         terminal = None
         for i, action in enumerate(actions):
@@ -160,7 +232,7 @@ class Pilot(RunControl):
             started = time.monotonic()
             point = None
             if action.kind in POINT_ACTIONS:
-                point = pixel(action.x, action.y) if action.x is not None else self.cursor_pos()
+                point = _pixel(frame, action.x, action.y) if action.x is not None else self.cursor_pos()
             verdict, hit, identity = self._review(action, said, point, clicked)
             name = hit.name if hit else ""
             status, reason = "executed", ""
@@ -191,8 +263,10 @@ class Pilot(RunControl):
             label = LABELS[action.kind] + (f" · {name}" if name else "")
             moved = None
             if status in {"executed", "confirmed"}:
+                if point is not None:
+                    self._gaze_last = point
                 self.events.emit("step", label=label, index=index,
-                                 target={"x": point[0], "y": point[1]} if point else None)
+                                 target={"x": point[0], "y": point[1]} if point else None, ring=False)
                 if action.kind == "note":
                     notes.append(action.text)
                     feedback.append("Not kaydedildi.")
@@ -208,9 +282,14 @@ class Pilot(RunControl):
                                  _window_id(self.world.window_at(*point)) == identity[1]))
 
                     completed = self.hands.execute(
-                        action, point, pixel(*action.end) if action.end else None,
+                        action, point, _pixel(frame, *action.end) if action.end else None,
                         same_window=same_window,
                     )
+                    if completed is not False and action.kind in hands.CLICKS:
+                        try:
+                            self.events.emit("ring", x=point[0], y=point[1], label=label)
+                        except Exception:
+                            pass
                     self._settle()
                     moved = screen.changed(before, self._frame(), threshold=0.6)
                     if completed is False:
@@ -255,7 +334,7 @@ class Pilot(RunControl):
             image = _image(frame, self.settings.role)
             vision_tokens = max(1, frame.width * frame.height // (28 * 28))
             messages = _messages(command, history, image, feedback, notes, context, vision_tokens)
-            raw, _ = self._chat(messages, max_tokens=2000, thinking=None, cancel=self._stop)
+            raw, _ = self._gaze_chat(messages, frame)
             raw = venus.complete_thought(raw)
             actions = venus.parse(raw)
             prior_text = feedback if history else context
@@ -303,6 +382,8 @@ class Pilot(RunControl):
 
     def run(self, command, said_text=None, extra_context=""):
         start = time.monotonic()
+        self._gaze_last = None
+        self._gaze_time = -math.inf
         records, plan = [], [command.split("\n", 1)[0]]
         timer = threading.Timer(WALL_CLOCK_S, self.stop)
         timer.daemon = True
@@ -311,6 +392,7 @@ class Pilot(RunControl):
             self._ready()
             if self.world is None:
                 self.world, self._owns_world = World().start(), True
+            self._known_windows = {w.hwnd for w in self.world.snapshot().windows}
             self.events.emit("plan", steps=plan.copy(), current=0)
             context = extra_context(plan) if callable(extra_context) else extra_context
             ok, reason = self._drive(command, command if said_text is None else said_text, records, context)
@@ -321,6 +403,8 @@ class Pilot(RunControl):
             self.events.emit("error", message=reason)
         finally:
             timer.cancel()
+            if self._gaze_last is not None:
+                self._emit_gaze(self._gaze_last, "rest")
             self.hands.release()
         self.events.emit("done", ok=ok, reason=reason)
         return RunResult(ok, reason, command, records, plan, time.monotonic() - start)

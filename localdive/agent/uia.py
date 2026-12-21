@@ -19,7 +19,8 @@ INTERACTIVE = {
     "RadioButtonControl", "ComboBoxControl", "ListItemControl", "TreeItemControl", "SplitButtonControl",
     "ToolBarControl", "MenuBarControl", "DataItemControl",
 }
-AD_LABEL = re.compile(r"^(?:sponsorlu|reklam|ad|sponsored)(?:\s*[·•:].*|\s*)$", re.I)
+# A bare "Ad" is no ad label: in Turkish it means "name" (the first column of every Explorer window).
+AD_LABEL = re.compile(r"^(?:(?:sponsorlu|reklam|sponsored)(?:\s*[·•:].*|\s*)|ad\s*[·•:].+)$", re.I)
 ACTIONABLE = {"ButtonControl", "SplitButtonControl", "MenuItemControl", "HyperlinkControl", "EditControl"}
 
 

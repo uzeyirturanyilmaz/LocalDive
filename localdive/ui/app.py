@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import winapi
 from .marker import MarkerLayer
+from .. import protocol as P
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -279,6 +280,11 @@ class TrayController(QObject):
     def on_message(self, msg: dict) -> None:
         if msg.get("type") == "state" and msg.get("state") in STATES:
             self.set_state(STATES.index(msg["state"]))
+        elif msg.get("type") == P.GAZE and self.state == 2:
+            label = {"think": "Bakıyor", "act": "Karar veriyor"}.get(msg["phase"], NAMES[self.state])
+            self.icon.setToolTip("LocalDive · " + label)
+        elif msg.get("type") == P.STEP and self.state == 3:
+            self.icon.setToolTip("LocalDive · " + (msg.get("label") or NAMES[self.state]))
 
 
 # --------------------------------------------------------------------------- hub
@@ -296,6 +302,7 @@ class Hub(QObject):
         self.overlay = OverlayWindow(exclude)
         self.flyout = TrayFlyout(exclude)
         self.marker = MarkerLayer(exclude)
+        self._gaze_phase = None
         self.tray = TrayController(self)
         for panel in (self.overlay, self.flyout):
             panel.message.connect(self.on_panel)
@@ -318,9 +325,19 @@ class Hub(QObject):
 
     # service -> UI
     def from_service(self, msg: dict) -> None:
+        self.marker.on_message(msg)
+        if msg.get("type") == P.RING:
+            return
+        if msg.get("type") == P.STATE:
+            self._gaze_phase = None
+        if msg.get("type") == P.GAZE:
+            phase = msg["phase"]
+            if phase == self._gaze_phase:
+                return
+            self._gaze_phase = phase
+            msg = {"type": P.GAZE, "phase": phase}
         self.overlay.post(msg)
         self.flyout.post(msg)
-        self.marker.on_message(msg)
         self.tray.on_message(msg)
 
     def _on_text(self, text: str) -> None:

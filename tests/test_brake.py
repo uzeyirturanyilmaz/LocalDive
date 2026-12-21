@@ -70,3 +70,16 @@ def test_blocked_apps_are_never_touched():
     assert brake.check(Action("click", x=1, y=1), "", foreground=notes, point=(5, 200), point_window=notes, blocked_apps=deny).kind == "block"
     # Clicking another window is still possible while the blocked one is in front.
     assert brake.check(Action("click", x=1, y=1), "", foreground=notes, point=(5, 200), point_window=other, blocked_apps=deny).kind == "allow"
+
+
+def test_agent_may_close_only_windows_it_opened_itself():
+    from localdive.agent import brake
+    from localdive.agent.types import Action
+    from localdive.agent.world import WindowInfo
+    stray = WindowInfo(9, "Copilot", "copilotapp.exe", (0, 0, 800, 600), 0, False, False, True)
+    close = lambda window, known: brake.check(Action("click", x=1, y=1), "", foreground=window, point=(790, 10),
+                                              point_window=window, known_windows=known).kind
+    assert close(stray, {1, 2}) == "allow"
+    assert close(stray, {9}) == "confirm" and close(stray, None) == "confirm"
+    dirty = WindowInfo(9, "*Adsız - Not Defteri", "notepad.exe", (0, 0, 800, 600), 0, False, False, True)
+    assert close(dirty, {1}) == "confirm"

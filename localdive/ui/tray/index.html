@@ -100,7 +100,7 @@ const icon=name=>svg('<path d="'+paths[name]+'"/>')
 const keys=['bosta','dinliyor','dusunuyor','uyguluyor','onay','duraklatildi','gizli']
 const names=['Boşta','Dinliyor','Düşünüyor','Uyguluyor','Onay bekliyor','Duraklatıldı','Boşta']
 const tones=['#cedbea','#63f5d3','#aabaff','#64f1d2','#ffce83','#c7d3e5','#cedbea','#64f1d2']
-const T={state:0,plan:[],cur:0,label:'',model:'',latency:null,used:null,total:null,connected:true,language:''}
+const T={state:0,plan:[],cur:0,label:'',gaze:'',model:'',latency:null,used:null,total:null,connected:true,language:''}
 const fly=$('fly')
 
 $('mouse').insertAdjacentHTML('afterbegin',icon('mouse'))
@@ -130,7 +130,7 @@ function refresh(){
  $('largeIcon').innerHTML=badge
  $('largeIcon').querySelector('svg').classList.toggle('acting',s===3)
  fly.style.setProperty('--tone',tones[s])
- $('current').textContent=T.connected?names[s]:'Servis yok'
+ $('current').textContent=T.connected?(s===2&&T.gaze?T.gaze:names[s]):'Servis yok'
  const active=s>=2&&s!==6&&T.connected
  const n=T.plan.length
  $('step').textContent=s>=3&&s<=5&&T.label?((n?(T.cur+1)+' / '+n+' · ':'')+T.label):''
@@ -141,9 +141,10 @@ function refresh(){
 }
 LD.handler=m=>{
  switch(m.type){
- case 'state':{const n=keys.indexOf(m.state);if(n>=0){T.state=n;if(n<2){T.label='';T.plan=[]};refresh()};break}
+ case 'state':{const n=keys.indexOf(m.state);if(n>=0){T.state=n;if(n!==2)T.gaze='';if(n<2){T.label='';T.plan=[]};refresh()};break}
  case 'plan':T.plan=m.steps||[];T.cur=m.current||0;T.label=T.plan[T.cur]||'';refresh();break
  case 'step':T.label=m.label||'';if(typeof m.index==='number')T.cur=m.index;refresh();break
+ case 'gaze':T.gaze=({think:'Bakıyor',act:'Karar veriyor'})[m.phase]||'';refresh();break
  case 'status':{
   T.model=m.model||T.model;if(m.language)T.language=m.language;T.latency=m.latency_ms;T.used=m.gpu_used_mb;T.total=m.gpu_total_mb;renderMeta();document.querySelectorAll('.language').forEach(b=>b.setAttribute('aria-pressed',b.dataset.language===T.language))
   const line=$('server')

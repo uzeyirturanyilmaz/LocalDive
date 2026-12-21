@@ -12,6 +12,7 @@ STATES = (BOSTA, DINLIYOR, DUSUNUYOR, UYGULUYOR, ONAY, DURAKLATILDI, GIZLI)
 STATE, TRANSCRIPT, PLAN, STEP, CONFIRM, STATUS, ERROR, QUEUED, LESSONS = (
     "state", "transcript", "plan", "step", "confirm", "status", "error", "queued", "lessons")
 INTENT, REPLY = "intent", "reply"
+GAZE, RING = "gaze", "ring"
 # UI -> service
 COMMAND, CONFIRM_ANSWER, STOP, PAUSE, RESUME, SET_MODEL = (
     "command", "confirm_answer", "stop", "pause", "resume", "set_model")

@@ -99,3 +99,13 @@ def test_the_whole_sponsored_card_is_an_ad(monkeypatch):
     found = {e.name: e for e in uia.focused_elements(80)}
     assert found["Reklam alanı"].rect == (191, 320, 1024, 560)
     assert found["Steam Oyunlarında Dev İndirim!"].ad and not found["THE LAST OF US Gameplay Walkthrough"].ad
+
+
+def test_turkish_name_column_is_not_an_advertisement(monkeypatch):
+    header = Control("SplitButton", "Ad")
+    item = Control("Edit", "Ad", rect=(100, 250, 300, 270))
+    row = Control("ListItem", "taslak.txt", [item], rect=(100, 250, 900, 270))
+    fake_uia(monkeypatch, Control("Window", children=[Control("List", "Öğe Görünümü", [header, row])]), item)
+    assert not uia.element_at(150, 260).ad
+    assert not any(e.ad for e in uia.focused_elements(80))
+    assert uia.AD_LABEL.fullmatch("Ad · Google One") and uia.AD_LABEL.fullmatch("Sponsorlu")

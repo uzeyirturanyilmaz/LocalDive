@@ -37,7 +37,7 @@ def own_window(window):
 
 
 def check(action, said, *, foreground=None, point=None, point_window=None,
-          hit=None, focused=None, clicked=None, held_keys=(), dialog=False, blocked_apps=()):
+          hit=None, focused=None, clicked=None, held_keys=(), dialog=False, blocked_apps=(), known_windows=None):
     kind = action.kind
     window = (hit.window if hit else None) or point_window
     process = (foreground.process or "").casefold().removesuffix(".exe") if foreground else ""
@@ -60,9 +60,15 @@ def check(action, said, *, foreground=None, point=None, point_window=None,
         if hit and hit.ad and not ADS.search(said):
             return policy.Verdict("block", "Hedef bir reklam. Kullanıcı reklam istemedi.")
         probe = replace(action, kind="click", x=0, y=0, target=hit.name if hit else "")
-        return policy.check(probe, policy.PolicyContext(
+        verdict = policy.check(probe, policy.PolicyContext(
             said_text=said, hit=hit, foreground=foreground, point=point,
             point_window=point_window, foreground_is_dialog=dialog))
+        if (verdict.kind == "confirm" and verdict.reason.startswith(policy.CLOSE_LABEL) and known_windows is not None
+                and window is not None and window.hwnd not in known_windows and not window.title.startswith("*")):
+            # Tidying up a window the agent itself opened in this task (a wrong app, a stray panel) needs no
+            # question. The user's windows still do, and so does the "save changes?" dialog.
+            return policy.Verdict("allow")
+        return verdict
     if kind == "type":
         if own_window(foreground):
             return policy.Verdict("block", "LocalDive penceresine yazılamaz.")

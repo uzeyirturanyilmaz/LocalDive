@@ -82,6 +82,10 @@ def test_bridge_maps_messages():
     # command shown in the quote once thinking
     _apply(page, {"type": "state", "state": "dusunuyor"})
     assert "Billie Eilish ara" in _js(page, "document.getElementById('quote').textContent")
+    _apply(page, {"type": "gaze", "phase": "think"})
+    assert _js(page, "LD.debug().status") == "Bakıyor"
+    _apply(page, {"type": "gaze", "phase": "act"})
+    assert _js(page, "LD.debug().status") == "Karar veriyor"
 
     # plan + step
     steps = ["Spotify'ı aç", "Ara", "Sanatçıyı seç", "Çal"]
@@ -283,6 +287,11 @@ def test_overlay_stop_button():
 
 def test_tray_page_maps_messages():
     page = _load(TRAY)
+    _apply(page, {"type": "state", "state": "dusunuyor"})
+    _apply(page, {"type": "gaze", "phase": "think"})
+    assert _js(page, "$('current').textContent") == "Bakıyor"
+    _apply(page, {"type": "gaze", "phase": "act"})
+    assert _js(page, "$('current').textContent") == "Karar veriyor"
     _apply(page, {"type": "state", "state": "uyguluyor"})
     _apply(page, {"type": "plan", "steps": ["a", "b"], "current": 1})
     _apply(page, {"type": "status", "model": "Qwen3-VL 8B", "latency_ms": 800, "gpu_used_mb": 9626, "gpu_total_mb": 12288})

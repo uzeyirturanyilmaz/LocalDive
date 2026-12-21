@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="tr">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -122,7 +122,7 @@ const icon=name=>svg('<path d="'+paths[name]+'"/>')
 const keys=['bosta','dinliyor','dusunuyor','uyguluyor','onay','duraklatildi','gizli']
 const names=['Boşta','Dinliyor','Düşünüyor','Uyguluyor','Onay bekliyor','Duraklatıldı','Gizli']
 const CFG={idle:10000,mini:4000}
-const S={state:undefined,prior:3,command:'',transcript:'',reply:'',intent:'',plan:[],current:0,action:'',confirm:null,connected:true,note:'',noteT:0,hidden:false}
+const S={state:undefined,prior:3,command:'',transcript:'',reply:'',intent:'',plan:[],current:0,action:'',gaze:'',confirm:null,connected:true,note:'',noteT:0,hidden:false}
 const bar=$('island'),input=$('input'),head=$('head')
 let collapsed=true,expandedByUser=false,miniTimer,idleTimer,interval,asleep=false
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
@@ -191,7 +191,8 @@ function updateStatus(){
  $('intent').textContent=S.intent.startsWith('Görev:')?'Görev':S.intent
  $('intent').title=S.intent
  $('status').textContent=collapsed&&showReply?S.reply:live?S.transcript:
-  S.state===3&&S.action?(!collapsed&&S.command?S.command:stepLine()):names[S.state]
+  S.state===3&&S.action?(!collapsed&&S.command?S.command:stepLine()):
+  S.state===2&&S.gaze?S.gaze:names[S.state]
  $('status').title=$('status').textContent
  $('reply').hidden=!showReply
  if($('reply').textContent!==S.reply)$('reply').textContent=S.reply
@@ -271,6 +272,7 @@ function render(n){
  if(n===5&&[1,2,3,4].includes(S.state))S.prior=S.state
  else if(n!==5)S.prior=3
  S.state=n
+ if(n!==2)S.gaze=''
  S.hidden=n===6
  if(n===1){
   S.transcript='';S.intent='';S.reply='';S.plan=[];S.current=0;S.action=''
@@ -369,6 +371,9 @@ LD.handler=m=>{
   S.action=m.label||S.plan[m.index]||''
   if(typeof m.index==='number'&&S.plan.length&&m.index<S.plan.length)S.current=m.index
   update();break
+ case 'gaze':
+  S.gaze=({think:'Bakıyor',act:'Karar veriyor'})[m.phase]||''
+  updateStatus();break
  case 'confirm':
   S.confirm={id:m.id,kind:m.kind||'action',label:m.label||'',text:m.text||null}
   if(S.state!==4)render(4);else update()

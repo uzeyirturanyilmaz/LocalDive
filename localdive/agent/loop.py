@@ -254,10 +254,17 @@ class RunControl:
         return bool(box and box[0]) and not self._stop.is_set()
 
     def _chat(self, messages, **kwargs):
-        """Return promptly on stop and cancel a remote request owned by this call."""
+        """Return promptly on stop and cancel this call's transport when supported."""
         box: dict = {}
         cancel = kwargs.get("cancel") or threading.Event()
-        if getattr(self.llm, "remote", False):
+        if on_text := kwargs.get("on_text"):
+            def forward(text):
+                if not cancel.is_set() and not self._stop.is_set():
+                    on_text(text)
+
+            kwargs["on_text"] = forward
+            kwargs["cancel"] = cancel
+        elif getattr(self.llm, "remote", False):
             kwargs["cancel"] = cancel
 
         def call():
@@ -274,6 +281,7 @@ class RunControl:
                 cancel.set()
                 raise _Stopped()
         if self._stop.is_set():
+            cancel.set()
             raise _Stopped()
         if "error" in box:
             raise box["error"]

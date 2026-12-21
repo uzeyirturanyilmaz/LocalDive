@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.metadata import PackageNotFoundError, version
 import hmac
@@ -22,7 +23,7 @@ import numpy as np
 from .app import kill_on_close_job, single_instance
 from .config import ROOT, load_settings
 from .llm import LLM, nvidia_gpu
-from .remote import LOADING, TOKEN_PATH
+from .remote import LOADING, TOKEN_PATH, _GatewayResponse
 from .speech import WhisperEngine
 from .tailscale import host_login, serve_peer, status
 
@@ -286,24 +287,23 @@ class Handler(BaseHTTPRequestHandler):
     def _proxy(self, body):
         conn = http.client.HTTPConnection("127.0.0.1", self.server.host.settings.llm_port, timeout=300)
         done = threading.Event()
+        cancel = threading.Event()
         watcher = None
         replied = False
         try:
             conn.connect()
-            upstream = conn.sock
 
             def watch():
                 while not done.wait(0.05):
                     if self._disconnected():
-                        try:
-                            upstream.shutdown(socket.SHUT_RDWR)
-                        except OSError:
-                            pass
+                        cancel.set()
                         return
 
             watcher = threading.Thread(target=watch, daemon=True)
             watcher.start()
             conn.request("POST", CHAT, body=body, headers={"Content-Type": "application/json"})
+            conn.sock.setblocking(False)
+            conn.response_class = partial(_GatewayResponse, deadline=time.monotonic() + 300, cancel=cancel)
             with conn.getresponse() as response:
                 content_type = response.getheader("Content-Type", "application/json")
                 if content_type.startswith("text/event-stream"):

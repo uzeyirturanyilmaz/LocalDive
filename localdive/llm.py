@@ -34,6 +34,74 @@ class LLMError(Exception):
         self.message = message
 
 
+def _chat_content(message):
+    content = message.get("content") or ""
+    if reasoning := message.get("reasoning_content"):
+        return f"<think>\n{reasoning}\n</think>\n\n{content}"
+    return content
+
+
+def _read_chat_stream(response, on_text, cancel):
+    """Decode SSE records across arbitrary HTTP and UTF-8 chunk boundaries."""
+    pending = b""
+    fields = []
+    event = b""
+    done = False
+    saw_choice = False
+    message = {}
+    result = {"choices": [{"message": message}]}
+    while chunk := response.read1(16384):
+        # Consume HTTP framing after [DONE] so keep-alive can reuse the socket.
+        if done:
+            continue
+        *lines, pending = (pending + chunk).split(b"\n")
+        for line in lines:
+            line = line.rstrip(b"\r")
+            if line.startswith(b"data:"):
+                fields.append(line[5:].lstrip(b" "))
+            elif line.startswith(b"event:"):
+                event = line[6:].strip()
+            elif not line:
+                data = b"\n".join(fields)
+                fields.clear()
+                if event == b"error":
+                    raise GatewayError("Model akışı hata verdi")
+                event = b""
+                if not data:
+                    continue
+                if data == b"[DONE]":
+                    done = True
+                    break
+                item = json.loads(data)
+                if "error" in item:
+                    raise GatewayError("Model akışı hata verdi")
+                for field in ("timings", "usage"):
+                    if item.get(field) is not None:
+                        result[field] = item[field]
+                choices = item.get("choices") or []
+                if choices:
+                    saw_choice = True
+                    delta = choices[0].get("delta") or {}
+                    changed = False
+                    for field in ("reasoning_content", "content"):
+                        if part := delta.get(field):
+                            message[field] = message.get(field, "") + part
+                            changed = True
+                    if changed:
+                        # Keep separate reasoning open until the answer begins.
+                        partial = _chat_content(message) if message.get("content") else (
+                            "<think>\n" + message["reasoning_content"])
+                        try:
+                            on_text(partial)
+                        except Exception:
+                            pass
+                        if cancel.is_set():
+                            raise ConnectionAbortedError()
+    if not done or not saw_choice:
+        raise GatewayError("Model akışı tamamlanmadı")
+    return result
+
+
 class LLM:
     def __init__(self, settings: Settings, server_exe: Path | None = None, base_url: str | None = None,
                  command: list[str] | None = None, log_path: Path | None = None, start_timeout: float = 300,
@@ -58,7 +126,7 @@ class LLM:
         self._monitor_stop = threading.Event()
         self._monitor = None
         self._chat_condition = threading.Condition()
-        self._chat_gateway = self._gateway() if self.remote else None
+        self._chat_gateway = self._gateway()
         self._chat_cancel = None
 
     def _gateway(self):
@@ -135,7 +203,7 @@ class LLM:
         finally:
             conn.close()
 
-    def _remote_chat(self, body, timeout, cancel):
+    def _persistent_chat(self, body, timeout, cancel, read_stream=None):
         cancel = cancel if cancel is not None else threading.Event()
         with self._chat_condition:
             while self._chat_cancel is not None and not self._chat_cancel.is_set():
@@ -150,7 +218,8 @@ class LLM:
             conn = self._chat_gateway
             self._chat_cancel = cancel
         try:
-            return conn.request("/v1/chat/completions", body=body, timeout=timeout, cancel=cancel)
+            options = {"read_stream": read_stream} if read_stream is not None else {}
+            return conn.request("/v1/chat/completions", body=body, timeout=timeout, cancel=cancel, **options)
         except GatewayError as exc:
             raise LLMError(str(exc)) from exc
         finally:
@@ -296,7 +365,8 @@ class LLM:
     # ---- inference
     def chat(self, messages: list[dict], schema: dict | None = None, max_tokens: int = 256,
              timeout: float = 120, temperature: float = 0.0,
-             *, cancel: threading.Event | None = None, thinking: bool | None = False) -> tuple[str, dict]:
+             *, cancel: threading.Event | None = None, thinking: bool | None = False,
+             on_text=None) -> tuple[str, dict]:
         if not self.external and (self._restarting or not self._alive()):
             self._restart_in_background()
             raise LLMError(RESTARTING)
@@ -306,13 +376,22 @@ class LLM:
             body["chat_template_kwargs"] = {"enable_thinking": thinking}
         if schema is not None:
             body["response_format"] = {"type": "json_object", "schema": schema}
+        read_stream = None
+        if on_text is not None:
+            body.update(stream=True, stream_options={"include_usage": True})
+
+            def read_stream(response, stream_cancel):
+                return _read_chat_stream(response, on_text, stream_cancel)
+
         encoded = json.dumps(body).encode("utf-8")
         t = time.perf_counter()
         try:
             if self.remote:
                 if error := self.remote_error():
                     raise LLMError(error)
-                data = self._remote_chat(encoded, timeout, cancel)
+                data = self._persistent_chat(encoded, timeout, cancel, read_stream)
+            elif read_stream is not None:
+                data = self._persistent_chat(encoded, timeout, cancel, read_stream)
             elif cancel is not None:
                 conn = GatewayConnection(self.base_url)
                 try:
@@ -337,9 +416,7 @@ class LLM:
             raise LLMError("Model geçersiz yanıt verdi") from e
         try:
             message = data["choices"][0]["message"]
-            content = message.get("content") or ""
-            if reasoning := message.get("reasoning_content"):
-                content = f"<think>\n{reasoning}\n</think>\n\n{content}"
+            content = _chat_content(message)
         except (KeyError, IndexError, TypeError) as e:
             raise LLMError("Model geçersiz yanıt verdi") from e
         timings = dict(data.get("timings") or {})

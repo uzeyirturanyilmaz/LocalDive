@@ -132,6 +132,7 @@ class Service:
         self._state = P.BOSTA
         self._busy = False
         self._paused = False
+        self._gaze = None
         self._queue: collections.deque[tuple[str, float]] = collections.deque()
         self._pending_confirms: set[str] = set()
         self._listen_until = 0.0
@@ -193,19 +194,45 @@ class Service:
                 "language": language_mode(self.settings), "role": self.settings.role, "server": server}
 
     # ------------------------------------------------------------------ EventSink (called from agent thread)
+    def _publish_gaze(self, gaze):
+        if gaze["phase"] == "rest":
+            self._send(gaze)
+        elif not self._paused and not self._cancelled.is_set() and self._state != P.ONAY:
+            self._set_state(P.DUSUNUYOR)
+            self._send(gaze)
+
     def emit(self, type: str, **payload) -> None:
         now = time.monotonic()
         if type == "plan":
             self._send({"type": P.PLAN, "steps": list(payload.get("steps", [])), "current": payload.get("current", 0)})
+        elif type == P.GAZE:
+            gaze = {"type": P.GAZE, **payload}
+            with self._lock:
+                if not self._cancelled.is_set():
+                    self._gaze = gaze if gaze["phase"] != "rest" else None
+                    self._publish_gaze(gaze)
+        elif type == P.RING:
+            with self._lock:
+                if not self._paused and not self._cancelled.is_set():
+                    self._send({"type": P.RING, **payload})
         elif type == "step":
             if self._metrics is not None and self._metrics["t_first_action"] is None:
                 self._metrics["t_first_action"] = now
             if self._last_step_t is not None:
                 self._last_latency = (now - self._last_step_t) * 1000
             self._last_step_t = now
-            self._send({"type": P.STEP, "index": payload.get("index", 0), "label": payload.get("label", ""),
-                        "target": payload.get("target")})
-            self._back_from_confirm()
+            with self._lock:
+                self._back_from_confirm()
+                if self._gaze is not None and not self._paused and not self._cancelled.is_set():
+                    self._set_state(P.UYGULUYOR)
+                self._gaze = None
+                step = {"type": P.STEP, "index": payload.get("index", 0), "label": payload.get("label", ""),
+                        "target": payload.get("target")}
+                if "ring" in payload:
+                    if self._paused or self._cancelled.is_set():
+                        return
+                    step["ring"] = payload["ring"]
+                self._send(step)
         elif type == "confirm":
             rid = payload["id"]
             with self._lock:
@@ -367,6 +394,7 @@ class Service:
     def _reset_run(self) -> None:
         # Caller holds _lock so the idle notification precedes any new run.
         self._busy = self._paused = False
+        self._gaze = None
         self._task_active = False
         self._worker_thread = None
         self._pending_confirms.clear()
@@ -650,6 +678,8 @@ class Service:
             self._cancelled.set()
             self._queue.clear()
             self._paused = False
+            self._gaze = None
+            self._send({"type": P.GAZE, "x": 0, "y": 0, "certain": False, "phase": "rest"})
         self.agent.stop()
 
     def pause(self) -> None:
@@ -662,10 +692,11 @@ class Service:
     def resume(self) -> None:
         with self._lock:
             self._paused = False
-            busy = self._busy
+            self._set_state(P.UYGULUYOR if self._busy else P.BOSTA)
+            if self._gaze is not None:
+                self._publish_gaze(self._gaze)
         if hasattr(self.agent, "resume"):
             self.agent.resume()
-        self._set_state(P.UYGULUYOR if busy else P.BOSTA)
 
     def set_language(self, mode: str) -> None:
         """'tr': Turkish with English words/sentences allowed; 'en': English only."""

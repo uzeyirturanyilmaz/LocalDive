@@ -1,7 +1,10 @@
 """HTTP transport shared by the remote speech and language model clients."""
 import http.client
+import io
 import json
+import select
 import socket
+import ssl
 import threading
 import time
 from urllib.parse import urlsplit
@@ -18,10 +21,53 @@ class GatewayError(Exception):
 
 
 class _GatewayResponse(http.client.HTTPResponse):
+    def __init__(self, sock, *args, deadline=None, cancel=None, **kwargs):
+        super().__init__(sock, *args, **kwargs)
+        self.started = False
+        if deadline is not None:
+            self.fp.close()
+            self.fp = io.BufferedReader(_StreamReader(sock, deadline, cancel))
+
     def begin(self):
         if self.fp.peek(1):
             self.started = True
         super().begin()
+
+
+class _StreamReader(io.RawIOBase):
+    """Interruptible socket reads under HTTPResponse's buffered HTTP framing."""
+    def __init__(self, sock, deadline, cancel):
+        super().__init__()
+        self.sock = sock
+        # Keep the descriptor alive when HTTPConnection hands a close-delimited
+        # response ownership of its socket.
+        self._socket_file = sock.makefile("rb", buffering=0)
+        self.deadline = deadline
+        self.cancel = cancel
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        while True:
+            if self.cancel is not None and self.cancel.is_set():
+                raise ConnectionAbortedError()
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError()
+            try:
+                # A TLS socket can already have decrypted bytes buffered.
+                return self.sock.recv_into(buffer)
+            except ssl.SSLWantWriteError:
+                write = True
+            except (BlockingIOError, ssl.SSLWantReadError):
+                write = False
+            select.select([] if write else [self.sock], [self.sock] if write else [],
+                          [], min(remaining, 0.02))
+
+    def close(self):
+        self._socket_file.close()
+        super().close()
 
 
 def gateway_url(settings):
@@ -47,7 +93,8 @@ class GatewayConnection:
             self.connection.close()
             self.connection = None
 
-    def request(self, path, *, body=None, content_type="application/json", timeout=2, cancel=None):
+    def request(self, path, *, body=None, content_type="application/json", timeout=2, cancel=None,
+                read_stream=None):
         if self.url.scheme not in ("http", "https") or not self.url.hostname:
             raise GatewayError(OFFLINE)
         headers = {"Content-Type": content_type}
@@ -60,12 +107,13 @@ class GatewayConnection:
         for attempt in range(2):
             response = None
             watcher = None
-            done = threading.Event() if cancel is not None else None
+            done = threading.Event()
 
             def track_response(*args, **kwargs):
                 nonlocal response
-                response = _GatewayResponse(*args, **kwargs)
-                response.started = False
+                response = _GatewayResponse(*args, **kwargs,
+                                            deadline=deadline if read_stream is not None else None,
+                                            cancel=cancel)
                 return response
 
             try:
@@ -79,7 +127,7 @@ class GatewayConnection:
                 self.connection.timeout = remaining
                 if self.connection.sock is not None:
                     self.connection.sock.settimeout(remaining)
-                if cancel is not None:
+                if cancel is not None and read_stream is None:
                     if self.connection.sock is None:
                         self.connection.connect()
                     sock = self.connection.sock
@@ -98,8 +146,17 @@ class GatewayConnection:
                     watcher = threading.Thread(target=watch, daemon=True)
                     watcher.start()
                 self.connection.request("GET" if body is None else "POST", path, body, headers)
-                self.connection.sock.settimeout(max(0.001, deadline - time.monotonic()))
+                self.connection.sock.settimeout(0 if read_stream is not None else
+                                                max(0.001, deadline - time.monotonic()))
                 with self.connection.getresponse() as response:
+                    if (read_stream is not None and response.status == 200 and
+                            response.getheader("Content-Type", "").startswith("text/event-stream")):
+                        data = read_stream(response, cancel)
+                        if cancel is not None and cancel.is_set():
+                            raise ConnectionAbortedError()
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError()
+                        return data
                     data = json.loads(response.read())
                     if not isinstance(data, dict):
                         raise ValueError("Expected a JSON object")
@@ -113,6 +170,9 @@ class GatewayConnection:
                              and not (cancel is not None and cancel.is_set()))
                 if (response is not None and response.started) or not retryable or attempt or time.monotonic() >= deadline:
                     raise GatewayError(OFFLINE) from exc
+            except GatewayError:
+                self.close()
+                raise
             except (ValueError, TypeError, AttributeError) as exc:
                 self.close()
                 raise GatewayError("Model sunucusu geçersiz yanıt verdi") from exc
