@@ -147,8 +147,9 @@ _LEAF = {"Button", "SplitButton", "Hyperlink", "MenuItem", "TabItem", "ListItem"
 def _ground(action, point, hit, elements, size, said, chosen=None):
     claim = _claim(action)
     ad_allowed = bool(hit and hit.ad and hit.name and policy.text_was_said(hit.name, said))
-    unwanted_ad = bool(hit and hit.ad and not ad_allowed)
-    if not unwanted_ad and (not claim or not hit or not hit.name or _name_score(claim, hit.name) >= 0.8):
+    in_ad = any(e.ad and e.rect[0] <= point[0] < e.rect[2] and e.rect[1] <= point[1] < e.rect[3] for e in elements)
+    unwanted_ad = bool((in_ad or hit and hit.ad) and not ad_allowed)
+    if not unwanted_ad and (not claim or not hit or hit.name and _name_score(claim, hit.name) >= 0.8):
         return point, hit, ""
     if chosen is not None and hit and hit.name == chosen.name and not unwanted_ad:
         return point, hit, ""  # picked by id and really there; the model often translates or paraphrases the label
@@ -161,7 +162,7 @@ def _ground(action, point, hit, elements, size, said, chosen=None):
             return candidate.center, current, ""
     if unwanted_ad:
         return point, hit, f"At that point there is an ad: {_hit_label(hit)}. Pick an element id from the list."
-    if hit.control_type.removesuffix("Control") not in _LEAF:
+    if not hit.name or hit.control_type.removesuffix("Control") not in _LEAF:
         return point, hit, ""  # a panel or group says nothing about the field inside it ("Yeni İleti" for "Kime")
     if not set(_label_words(claim)).intersection(_label_words(hit.name)):
         return point, hit, (f'At that point there is {_hit_label(hit)}, not "{claim}". '

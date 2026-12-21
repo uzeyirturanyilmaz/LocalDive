@@ -743,3 +743,16 @@ def test_element_picked_by_id_is_trusted_even_with_a_translated_label():
     action = Action("type", x=268, y=122, text="youtube.com", target="address bar", element=1)
     assert _ground(action, (100, 20), bar, [bar], (1000, 1000), "", bar)[2] == ""
     assert _ground(action, (100, 20), bar, [bar], (1000, 1000), "", None)[2] != ""
+
+
+def test_unnamed_thumbnail_inside_an_ad_card_is_not_clicked(monkeypatch):
+    from localdive.agent.loop import _ground
+    card = Element(1, "Reklam alanı", "Group", (191, 320, 1024, 560), ad=True)
+    video = Element(2, "THE LAST OF US Gameplay Walkthrough", "Hyperlink", (610, 578, 966, 631))
+    thumb = Element(0, "", "Group", (191, 320, 600, 560))
+    monkeypatch.setattr(uia, "element_at", lambda *_: video)
+    vague = Action("click", x=140, y=400, target="top video thumbnail")
+    assert "ad" in _ground(vague, (270, 430), thumb, [card, video], (1920, 1080), "last of us")[2]
+    named = Action("click", x=140, y=400, target="THE LAST OF US Gameplay Walkthrough")
+    assert _ground(named, (270, 430), thumb, [card, video], (1920, 1080), "last of us")[0] == video.center
+    assert _ground(vague, (270, 700), thumb, [card, video], (1920, 1080), "last of us")[2] == ""

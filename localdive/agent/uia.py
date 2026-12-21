@@ -189,6 +189,7 @@ def focused_elements(limit: int = 80, budget_s: float = 1.2) -> list[Element]:
         except Exception:
             continue
     page_first = bool(documents)
+    cards = []
     queue.extend(chrome_children)
     # Keep some of the limit and time for the tabs, address bar and navigation buttons.
     page_limit = limit * 4 // 5
@@ -207,6 +208,8 @@ def focused_elements(limit: int = 80, budget_s: float = 1.2) -> list[Element]:
                 continue
             name = _name(c)
             ad = ad or bool(_ad_labels(c, name))
+            if in_page and AD_MARK.fullmatch(name) and len(cards) < 8 and (card := _ad_card(c)) and card not in cards:
+                cards.append(card)
             _append_visible(out if in_page else chrome, c, name, ad, sw, sh)
             if depth < 32:
                 children = c.GetChildren()
@@ -215,10 +218,36 @@ def focused_elements(limit: int = 80, budget_s: float = 1.2) -> list[Element]:
             continue
     # The address bar and the tabs matter more than caption and bookmark buttons.
     chrome.sort(key=lambda e: {"Edit": 0, "TabItem": 1}.get(e.control_type, 2))
+    for e in out:
+        e.ad = e.ad or any(_inside(e.center, card) for card in cards)
+    # The card itself is listed too: its picture has no name of its own, and it is the easiest thing to click.
+    out = [Element(0, "Reklam alanı", "Group", card, ad=True) for card in cards] + out
     out = (out + chrome)[:limit]
     for i, element in enumerate(out, 1):
         element.id = i
     return out
+
+
+AD_MARK = re.compile(r"^(?:sponsorlu|reklam|sponsored|reklam merkezim|my ad cent(?:er|re))(?:\s*[·•:].*|\s*)$", re.I)
+
+
+def _ad_card(control) -> tuple[int, int, int, int] | None:
+    """The card around an ad marker: the largest ancestor that is still one result, not the whole list."""
+    card = None
+    for _ in range(12):
+        control = control.GetParentControl()
+        if control is None or control.ControlTypeName in {"DocumentControl", "WindowControl"}:
+            break
+        l, t, r, b = _rect(control)
+        if b - t > 420:
+            break
+        if b - t >= 60 and r - l >= 200:
+            card = (l, t, r, b)
+    return card
+
+
+def _inside(point, rect) -> bool:
+    return rect[0] <= point[0] < rect[2] and rect[1] <= point[1] < rect[3]
 
 
 def _append_visible(out, control, name, ad, sw, sh):
