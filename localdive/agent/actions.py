@@ -80,10 +80,22 @@ def parse_step(raw: str, profile: str) -> tuple[Action | None, str, str, bool | 
     return (action, *feedback)
 
 
+def _plan_in_text(text: str):
+    """The model sometimes puts the plan into `text` as JSON instead of the plan field."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    if isinstance(value, dict):
+        args = value.get("args")
+        value = value.get("plan") or (args.get("plan") if isinstance(args, dict) else None)
+    return value
+
+
 def _json_action(a: dict, kind: str) -> Action | None:
     text = str(a.get("text") or "")
     if kind == "replan":
-        plan = a.get("plan")
+        plan = a.get("plan") or _plan_in_text(text)
         if not isinstance(plan, list) or not plan or not all(isinstance(g, str) and g.strip() for g in plan):
             return None
         return Action(kind, text=json.dumps([g.strip() for g in plan], ensure_ascii=False),

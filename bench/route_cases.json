@@ -32,5 +32,6 @@
  {"text": "YouTube'da the last of us gameplay ara ve en üstteki videoyu aç.", "expect": {"intent": "task", "site": "youtube", "complete": false}},
  {"text": "Google'ı aç.", "expect": {"intent": "task"}},
  {"text": "dur", "expect": {"intent": "stop"}},
- {"text": "Gmail'de test@gmail.com adresine merhaba yazan bir taslak oluştur ama gönderme.", "expect": {"intent": "task", "tools_none": ["type_text"]}}
+ {"text": "Gmail'de test@gmail.com adresine merhaba yazan bir taslak oluştur ama gönderme.", "expect": {"intent": "task", "tools_any": ["compose_email"], "tools_none": ["type_text"]}},
+ {"text": "Ayşe'ye ayse@ornek.com adresinden yarın gelemiyorum diye mail at", "expect": {"intent": "task", "tools_any": ["compose_email"]}}
 ]

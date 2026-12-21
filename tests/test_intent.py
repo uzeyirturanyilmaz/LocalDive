@@ -97,7 +97,7 @@ def test_router_never_types_the_command_blind():
         tool_calls=[{"name": "focus_window", "args": {"title": "Chrome"}},
                     {"name": "type_text", "args": {"text": "Gizli sekme aç."}}])), {}))
     decision = route("Gizli sekme aç.", llm, {})
-    assert [c["name"] for c in decision.tool_calls] == ["focus_window"]
+    assert [c["name"] for c in decision.tool_calls] == ["open_private"]
     assert decision.needs_vision
 
 
@@ -183,7 +183,7 @@ def test_spotify_requests_always_use_spotify_search(text, query):
 @pytest.mark.parametrize("text,keys,kept", [
     ("Gmail'de bir taslak oluştur", ["enter"], False),
     ("Enter tuşuna bas", ["enter"], True),
-    ("Gizli sekme aç", ["ctrl", "shift", "n"], True),
+    ("Yeni sekme aç", ["ctrl", "t"], True),
 ])
 def test_router_does_not_press_plain_keys_blind(text, keys, kept):
     reply = json.dumps({"intent": "task", "reply": None, "task_text": text, "needs_vision": False, "creative": False,
@@ -191,3 +191,27 @@ def test_router_does_not_press_plain_keys_blind(text, keys, kept):
     result = route(text, SimpleNamespace(chat=lambda *a, **k: (reply, {})), {})
     assert bool(result.tool_calls) is kept
     assert kept or result.needs_vision
+
+
+@pytest.mark.parametrize("text,done", [
+    ("Gmail'de test@gmail.com adresine merhaba yazan bir taslak oluştur ama gönderme", True),
+    ("Gmail'de test@gmail.com adresine merhaba yazan bir taslak oluştur", True),
+    ("test@gmail.com adresine merhaba yaz ve gönder", False),
+    ("Ayşe'ye yarın gelemiyorum diye mail yaz", False),
+])
+def test_a_filled_draft_finishes_the_request_unless_it_must_be_sent(text, done):
+    assert covers(text, [{"name": "compose_email", "args": {"to": "test@gmail.com", "body": "merhaba"}}]) is done
+
+
+@pytest.mark.parametrize("text,calls,args", [
+    ("Chrome'da gizli pencere aç ve youtube.com adresine git",
+     [{"name": "open_app", "args": {"name": "Chrome"}}, {"name": "open_url", "args": {"url": "https://www.youtube.com"}}],
+     {"url": "https://www.youtube.com"}),
+    ("Gizli sekme aç", [{"name": "press", "args": {"keys": ["ctrl", "shift", "n"]}}], {}),
+])
+def test_private_window_opens_in_one_call(text, calls, args):
+    reply = json.dumps({"intent": "task", "reply": None, "task_text": text, "needs_vision": False, "creative": False,
+                        "confidence": 0.9, "lang": "tr", "tool_calls": calls})
+    result = route(text, SimpleNamespace(chat=lambda *a, **k: (reply, {})), {})
+    assert result.tool_calls == [{"name": "open_private", "args": args}]
+    assert covers(text, result.tool_calls) and not result.needs_vision

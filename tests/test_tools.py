@@ -166,7 +166,7 @@ def test_url_shell_execution(monkeypatch, name, args, url):
         opened.append(value)
         window.title = "Yeni sonuç"
 
-    monkeypatch.setattr(tools.os, "startfile", open_page)
+    monkeypatch.setattr(tools.apps, "start", open_page)
     result = tools.run_tool(name, args, context([window]))
     assert result.ok and opened == [url]
     assert result.data["focused"] and "Yeni sonuç" in result.message
@@ -190,7 +190,7 @@ def test_open_gmail_waits_for_changed_page_and_foreground(monkeypatch, browser_s
     shortcut = apps.App(("Gmail",), "Gmail.lnk", ("chrome.exe",)) if browser_shortcut else None
     monkeypatch.setattr(apps, "resolve_app", lambda _: shortcut)
     opened = []
-    monkeypatch.setattr(tools.os, "startfile", opened.append)
+    monkeypatch.setattr(tools.apps, "start", opened.append)
     ticks = []
 
     def sleep(seconds):
@@ -221,10 +221,10 @@ def test_web_open_reports_unchanged_title_unless_already_on_requested_site(monke
     elapsed = [0]
     monkeypatch.setattr(tools, "time", SimpleNamespace(monotonic=lambda: elapsed[0],
                                                      sleep=lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds)))
-    monkeypatch.setattr(tools.os, "startfile", lambda _: None)
+    monkeypatch.setattr(tools.apps, "start", lambda _: None)
     result = tools.run_tool("open_url", {"url": "https://mail.google.com/"}, context([window]))
     assert result.ok == expected and title in result.message
-    assert elapsed[0] == (0 if expected else 6)
+    assert elapsed[0] == pytest.approx(1.5 if expected else 6, abs=0.11)
 
 
 @pytest.mark.parametrize("url", [
@@ -233,12 +233,12 @@ def test_web_open_reports_unchanged_title_unless_already_on_requested_site(monke
     "https://mail.google.com/mail/#compose?body=unsaid",
 ])
 def test_open_url_confirms_unsaid_login_or_draft_params(monkeypatch, url):
-    monkeypatch.setattr(tools.os, "startfile", Mock())
+    monkeypatch.setattr(tools.apps, "start", Mock())
     confirm = Mock(return_value=False)
     result = tools.run_tool("open_url", {"url": url}, context(confirm=confirm))
     assert not result.ok and result.message == tools.DECLINED_MESSAGE
     assert confirm.call_args.args[0] == "text"
-    tools.os.startfile.assert_not_called()
+    tools.apps.start.assert_not_called()
 
 
 @pytest.mark.parametrize(("mode", "verified"), [("value", True), ("unicode", True), ("failed", False)])
@@ -353,3 +353,43 @@ def test_search_query_drops_request_verb(query, expected):
 def test_browser_name(prog_id, name):
     from localdive.tools.apps import browser_name
     assert browser_name(prog_id) == name
+
+
+def test_compose_email_opens_a_filled_draft_and_asks_only_for_unsaid_text(monkeypatch):
+    opened = []
+    monkeypatch.setattr(tools, "_open_web", lambda url, ctx: opened.append(url) or tools.ToolResult(True, "x", {"url": url}))
+    asked = []
+    ctx = tools.ToolContext("test@gmail.com adresine merhaba yaz", None, lambda *a: asked.append(a) or False)
+    result = tools.run_tool("compose_email", {"to": "test@gmail.com", "subject": "", "body": "merhaba"}, ctx)
+    assert result.ok and "gönderilmedi" in result.message and not asked
+    assert opened == ["https://mail.google.com/mail/?view=cm&fs=1&to=test%40gmail.com&body=merhaba"]
+    assert tools.run_tool("compose_email", {"to": "test@gmail.com", "body": "başka bir metin"}, ctx).message == tools.DECLINED_MESSAGE
+    assert len(opened) == 1 and len(asked) == 1
+
+
+def test_opened_apps_leave_the_kill_on_close_job(monkeypatch):
+    import subprocess
+    from localdive.tools import apps
+    calls = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: calls.append((cmd, kw)))
+    apps.start("https://example.com/?a=1&b=2")
+    cmd, kw = calls[0]
+    assert cmd[-2:] == ["https://example.com/?a=1&b=2", ""] and kw["creationflags"] & apps.CREATE_BREAKAWAY_FROM_JOB
+    def refuse(*a, **k):
+        raise PermissionError
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    opened = []
+    monkeypatch.setattr(apps.os, "startfile", lambda *a: opened.append(a))
+    apps.start("x")
+    assert opened == [("x", "open", "")]
+
+
+def test_open_private_uses_the_browser_switch(monkeypatch):
+    launched = []
+    monkeypatch.setattr(tools.apps, "private_browser", lambda: (r"C:\Chrome\chrome.exe", "--incognito"))
+    window = WindowInfo(9, "YouTube - Google Chrome", "chrome.exe", (0, 0, 800, 600), 0, False, False, True)
+    windows = []
+    monkeypatch.setattr(tools.apps, "start", lambda *a: launched.append(a) or windows.append(window))
+    monkeypatch.setattr(tools, "_windows", lambda ctx: list(windows))
+    result = tools.run_tool("open_private", {"url": "https://youtube.com"}, tools.ToolContext("gizli youtube", None, lambda *a: False))
+    assert result.ok and launched == [(r"C:\Chrome\chrome.exe", "--incognito https://youtube.com")]

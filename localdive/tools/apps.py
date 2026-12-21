@@ -6,6 +6,7 @@ import ctypes
 import json
 import os
 import subprocess
+import sys
 import time
 import unicodedata
 import winreg
@@ -18,6 +19,22 @@ from pathlib import Path
 def normalize(value: str) -> str:
     value = unicodedata.normalize("NFKD", value.casefold().replace("ı", "i"))
     return " ".join("".join(c for c in value if not unicodedata.combining(c)).split())
+
+
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
+def start(target: str, arguments: str = "") -> None:
+    """Open a file, app or URL that must outlive LocalDive. A plain os.startfile puts the new app in
+    LocalDive's kill-on-close job, so closing LocalDive killed the user's Chrome ("Chrome doğru bir
+    şekilde kapatılmadı"). A short helper outside the job opens it instead."""
+    try:
+        subprocess.Popen([sys.executable, "-I", "-S", "-c", "import os, sys; os.startfile(sys.argv[1], 'open', sys.argv[2])",
+                          str(target), arguments],
+                         creationflags=CREATE_BREAKAWAY_FROM_JOB | subprocess.CREATE_NO_WINDOW,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:  # an outer job that forbids breakaway
+        os.startfile(target, "open", arguments)
 
 
 @dataclass(frozen=True)
@@ -40,7 +57,7 @@ class App:
         if self.app_id:
             subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + self.target])
         else:
-            os.startfile(self.target)
+            start(self.target)
 
 
 BUILTINS = (
@@ -196,6 +213,26 @@ def browser_name(prog_id: str) -> str | None:
     if prog_id == "MSEdgeHTM": return "Microsoft Edge"
     if prog_id.startswith("FirefoxURL"): return "Firefox"
     if prog_id == "OperaStable": return "Opera"
+    return None
+
+
+PRIVATE_MODE = {"Google Chrome": ("chrome.exe", "--incognito"), "Brave": ("brave.exe", "--incognito"),
+                "Microsoft Edge": ("msedge.exe", "--inprivate"), "Firefox": ("firefox.exe", "-private-window"),
+                "Opera": ("opera.exe", "--private")}
+
+
+def private_browser() -> tuple[str, str] | None:
+    """(exe path, private-window switch) of the default browser, else of an installed one."""
+    preferred = PRIVATE_MODE.get(default_browser() or "")
+    for exe, flag in dict.fromkeys(filter(None, (preferred, *PRIVATE_MODE.values()))):
+        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                path = winreg.QueryValue(root, r"Software\Microsoft\Windows\CurrentVersion\App Paths" + "\\" + exe)
+            except OSError:
+                continue
+            path = path.strip('"')
+            if Path(path).is_file():
+                return path, flag
     return None
 
 

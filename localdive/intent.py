@@ -90,7 +90,8 @@ def stop_requested(text: str, task_running: bool = False) -> bool:
 
 PLAY = re.compile(r"(?:cal|oynat|dinle|play)\w*")
 FILLER = set("bir bu su o ve ile da de ta te icin lutfen bana beni misin musun mi mu simdi hemen "
-             "the a an to on in at for please me my and now".split())
+             "the a an to on in at for please me my and now "
+             "adres adresi adresine adresini site sitesi sitesine sitesini web".split())
 # Case endings left over after an apostrophe ("Spotify'dan" -> "spotify", "dan").
 SUFFIXES = set("dan den tan ten nda nde ndan nden yi yu ya ye nin nun yla yle la le dir dur".split())
 # Words a bare playback/volume request is made of; anything else ("üçüncü") needs the screen.
@@ -162,7 +163,16 @@ def covers(text: str, tool_calls: list[dict]) -> bool:
             for item in value if isinstance(value, list) else [value]:
                 if isinstance(item, str):
                     arg_words.update(w for w in normalize(item).split() if len(w) >= 3)
+                    if host := re.match(r"https?://(?:www\.)?([^/:?#]+)", item):
+                        arg_words.update((host[1], host[1].split(".")[0]))
+        if call.get("name") == "open_private":
+            arg_words.update("gizli incognito inprivate private sekme pencere mod tab window tarayici browser "
+                             "chrome brave edge firefox opera".split())
     names = {call.get("name") for call in tool_calls}
+    if names == {"compose_email"}:
+        # The filled draft is the whole request, unless the user also wants it sent (the agent then clicks
+        # Send, which asks for a confirmation).
+        return not SEND.search(normalize(text)) and "@" in text
     words = normalize(text).split()
     if names == {"media"}:
         # Playback/volume keys are the whole request only when nothing else is asked ("sesi kıs");
@@ -179,6 +189,30 @@ def covers(text: str, tool_calls: list[dict]) -> bool:
         if not any(word.startswith(a) or a.startswith(word) for a in arg_words):
             return False
     return True
+
+
+SEND = re.compile(r"\b(?:gonder(?!me)\w*|yolla(?!ma)\w*|send|mail at(?!ma)\w*)\b")
+
+
+_PRIVATE = re.compile(r"\b(?:gizli|incognito|inprivate|private)\w*\s+(?:sekme|pencere|mod|tarayici|tab|window|brows)\w*")
+
+
+def _private_window(text: str, calls: list[dict]) -> list[dict]:
+    """"Gizli sekme aç" goes through the browser's own private-window switch, together with the site when one
+    is named; opening the browser first and pressing keys loaded the site in the normal window."""
+    normalized = normalize(text)
+    if not _PRIVATE.search(normalized) or re.search(r"\b(?:kapat|close|cik)\w*", normalized):
+        return calls
+    from .tools import search_url
+    url = ""
+    for c in calls:
+        if c["name"] in ("open_url", "open_private") and c["args"].get("url"):
+            url = c["args"]["url"]
+        elif c["name"] == "web_search" and c["args"].get("query") and c["args"].get("site") != "spotify":
+            url = search_url(c["args"]["query"], c["args"].get("site") or "google")
+    rest = [c for c in calls if c["name"] not in ("open_app", "open_url", "open_private", "web_search", "press",
+                                                  "wait_for_window", "focus_window")]
+    return [{"name": "open_private", "args": {"url": url} if url else {}}, *rest]
 
 
 def _plain_key(args: dict) -> bool:
@@ -222,7 +256,9 @@ def route(text: str, llm, context: dict) -> Route:
             "explicitly asks for new text to be written or composed. If the user is working in an app "
             "(foreground_app or previous_command, for example Spotify) and asks to search or play something "
             "without naming a place, do it in that app. Do not use type_text to type the user's command; "
-            "typing is left to the agent that sees the screen."
+            "typing is left to the agent that sees the screen. "
+            "For writing, drafting or sending an e-mail use compose_email alone (not open_app or open_url), with only "
+            "the recipient, subject and message the user gave."
         )},
         {"role": "user", "content": json.dumps(
             {"text": text, "foreground_title": context.get("foreground_title", ""),
@@ -268,6 +304,10 @@ def route(text: str, llm, context: dict) -> Route:
     task = value.get("task_text")
     creative = value.get("creative") is True
     needs_vision = value.get("needs_vision") is not False or not valid_calls
+    if valid_calls and context.get("default_browser"):
+        # The 8B model sometimes copies the field name instead of its value.
+        calls = [{**c, "args": {k: context["default_browser"] if v == "default_browser" else v
+                                for k, v in c["args"].items()}} for c in calls]
     if intent == "task" and valid_calls and not creative and any(c["name"] == "type_text" for c in calls):
         # Typing chosen blind put the command itself into Chrome ("Gizli sekme aç.") and mixed text
         # into ChatGPT; the vision agent types after it has seen where the field is.
@@ -280,11 +320,14 @@ def route(text: str, llm, context: dict) -> Route:
         if seen_only:
             calls = [c for c in calls if c not in seen_only]
             needs_vision = True
+    if intent == "task" and valid_calls and any(c["name"] == "compose_email" for c in calls):
+        calls = [c for c in calls if c["name"] not in ("open_app", "open_url")]  # the draft opens Gmail itself
     if intent == "task" and valid_calls and any(c["name"] == "media" for c in calls) and len(calls) > 1:
         calls = [c for c in calls if c["name"] != "media"]
         needs_vision = True
     if intent == "task" and valid_calls:
         calls, needs_vision = _spotify_search(text, calls, needs_vision)
+        calls = _private_window(text, calls)
     return Route(intent, reply, calls if intent == "task" and valid_calls else [],
                  needs_vision,
                  task.strip() if isinstance(task, str) and task.strip() else text,

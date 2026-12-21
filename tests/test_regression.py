@@ -197,3 +197,10 @@ def test_notepad_task_only_writes_to_bound_editor(monkeypatch, writable):
     assert result["ok"] is writable and not result["skipped"]
     assert value.Value == (task["text"] if writable else "")
 
+
+
+@pytest.mark.parametrize("to,ok", [("test@gmail.com", True), ("other@example.com", False)])
+def test_full_page_gmail_draft(to, ok):
+    after = _after("Posta Oluştur - Gmail", "chrome.exe", "Konu\nGönder (Ctrl-Enter)")
+    after["url"] = f"mail.google.com/mail/u/0/?fs=1&to={to}&body=merhaba&tf=cm"
+    assert check(next(t for t in TASKS if t["id"] == "gmail_draft"), after) is ok

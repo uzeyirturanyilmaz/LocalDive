@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import subprocess
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -46,9 +47,13 @@ TOOL_SPECS: list[dict] = [
           name=_STRING, new={"type": "boolean", "default": False}),
     _spec("focus_window", "Focus an open window by title.", ("title",), title=_STRING),
     _spec("open_url", "Open an HTTP or HTTPS site.", ("url",), url=_STRING),
+    _spec("open_private", "Open a private (incognito, 'gizli') browser window, optionally at a site.", (), url=_STRING),
     _spec("web_search", "Search Google, YouTube, or Spotify (opens the Spotify app's search results).",
           ("query",), query=_STRING,
           site={"type": "string", "enum": ["google", "youtube", "spotify"], "default": "google"}),
+    _spec("compose_email", "Open a filled-in Gmail draft (recipient, subject, body). It never sends. Use it for "
+          "every request to write, draft or send an e-mail; body is only the message itself.",
+          (), to=_STRING, subject=_STRING, body=_STRING),
     _spec("media", "play_pause pauses or resumes CURRENT playback (müziği durdur, devam ettir, stop the music); next/previous skip tracks; volume_up/volume_down change system volume; mute mutes/unmutes the whole computer sound, not for stopping music. Cannot start a specific song.", ("action",),
           action={"type": "string", "enum": list(keyboard.MEDIA_KEYS)}),
     _spec("type_text", "Enter text into the focused editable field.", ("text",), text=_STRING),
@@ -84,6 +89,10 @@ def tool_label(name: str, args: dict) -> str:
     if name == "web_search":
         site = {"youtube": "YouTube", "spotify": "Spotify"}.get(args.get("site"), "Google")
         return f"Ara: {site} — {args.get('query', '')}"
+    if name == "open_private":
+        return "Gizli pencere aç" + (f": {args['url']}" if args.get("url") else "")
+    if name == "compose_email":
+        return "E-posta taslağı" + (f": {args['to']}" if args.get("to") else "")
     if name == "press":
         keys = args.get("keys")
         return "Kısayol: " + "+".join(map(str, keys)) if isinstance(keys, list) else "Kısayol"
@@ -94,6 +103,12 @@ def tool_label(name: str, args: dict) -> str:
               "type_text": ("Yaz", "text"), "wait_for_window": ("Pencereyi bekle", "title_contains")}
     label, key = labels.get(name, ("Araç", ""))
     return f"{label}: {args[key]}" if key in args else label
+
+
+def compose_url(args: dict) -> str:
+    fields = [("to", args.get("to")), ("su", args.get("subject")), ("body", args.get("body"))]
+    return "https://mail.google.com/mail/?" + urlencode([("view", "cm"), ("fs", "1"), *(f for f in fields if f[1])],
+                                                         quote_via=quote)
 
 
 def search_url(query: str, site: str = "google") -> str:
@@ -163,6 +178,8 @@ def _validated(name: str, args: dict) -> dict:
     props = schema["properties"]
     if not isinstance(args, dict) or args.keys() - props.keys() or set(schema["required"]) - args.keys():
         raise ValueError("Araç parametreleri geçersiz.")
+    # The router fills optional fields it has no value for with "" (an e-mail without a subject).
+    args = {k: v for k, v in args.items() if k in schema["required"] or v != ""}
     args = {**{key: prop["default"] for key, prop in props.items() if "default" in prop}, **args}
     if name == "web_search":
         original = args["query"]
@@ -283,10 +300,10 @@ def _page_title_matches(title, url):
     return bool(site and re.search(r"(?<!\w)" + re.escape(site) + r"(?!\w)", page))
 
 
-def _open_web(url, ctx):
+def _open_web(url, ctx, private=None):
     spotify = url.startswith("spotify:")
     if spotify:
-        os.startfile(url)
+        apps.start(url)
         focused = _bring_forward(ctx, ("spotify.exe",))
         if ctx._stopped():
             return ToolResult(False, STOPPED)
@@ -294,16 +311,22 @@ def _open_web(url, ctx):
         return ToolResult(True, message, {"url": url, "focused": focused})
 
     before = {w.hwnd: w.title for w in _windows(ctx) if w.process.casefold() in BROWSER_PROCESSES}
-    os.startfile(url)
-    end = time.monotonic() + 6
+    if private:
+        apps.start(private[0], subprocess.list2cmdline([private[1], *([url] if url else [])]))
+    else:
+        apps.start(url)
+    started = time.monotonic()
+    end = started + (6 if before else 15)  # a browser that was closed needs a cold start
     attempted = set()
     front = None
     while not ctx._stopped():
         browsers = [w for w in _windows(ctx) if w.process.casefold() in BROWSER_PROCESSES]
         front = next((w for w in browsers if w.focused), None)
         ready = [w for w in browsers if w.title and not re.match(
-            r"^(?:new tab|yeni sekme|loading|yükleniyor)(?:\s*[-.…]|$)", w.title, re.I) and (
-            before.get(w.hwnd) != w.title or _page_title_matches(w.title, url))]
+            r"^(?:new tab|yeni sekme|loading|yükleniyor|adsız|untitled|about:blank)(?:\s*[-.…]|$)", w.title, re.I) and (
+            before.get(w.hwnd) != w.title
+            # The same site may already be in front: give the new page a moment before accepting its title.
+            or (time.monotonic() - started >= 1.5 and _page_title_matches(w.title, url)))]
         if front in ready:
             return ToolResult(True, f"Sayfa ön planda: {front.title}", {"url": url, "focused": True})
         candidate = next((w for w in ready if w.hwnd not in attempted), None)
@@ -368,7 +391,35 @@ def run_tool(name: str, args: dict, ctx: ToolContext) -> ToolResult:
             foreground = next((w for w in _windows(ctx) if w.focused), None)
             url = address_navigation(args["text"], foreground, use_focus=True)
             if url:
-                name, args = "open_url", {"url": url}
+                # Navigate in the window the user is in (a private window stays private).
+                url = _http_url(url)
+                if _url_confirmation(url, ctx.said_text) and not ctx.confirm("text", tool_label(name, args)):
+                    return ToolResult(False, STOPPED if ctx._stopped() else DECLINED_MESSAGE)
+                if ctx._stopped():
+                    return ToolResult(False, STOPPED)
+                ctx._execute(Action("hotkey", keys=["ctrl", "l"]), None)
+                time.sleep(0.15)
+                ctx._execute(Action("type", text=url + "\n", target="address bar"), None)
+                return ToolResult(True, f"Adres açıldı: {url}", {"url": url, "focused": True})
+        if name == "compose_email":
+            unsaid = any(v and not policy.text_was_said(v, ctx.said_text) for v in args.values())
+            if unsaid and not ctx.confirm("text", tool_label(name, args)):
+                return ToolResult(False, STOPPED if ctx._stopped() else DECLINED_MESSAGE)
+            if ctx._stopped():
+                return ToolResult(False, STOPPED)
+            result = _open_web(compose_url(args), ctx)
+            if result.ok:
+                result = ToolResult(True, "E-posta taslağı dolduruldu ve açık (gönderilmedi).", result.data)
+            return result
+        if name == "open_private":
+            url = _http_url(args["url"]) if args.get("url") else ""
+            if url and _url_confirmation(url, ctx.said_text) and not ctx.confirm("text", tool_label(name, args)):
+                return ToolResult(False, STOPPED if ctx._stopped() else DECLINED_MESSAGE)
+            browser = apps.private_browser()
+            if browser is None:
+                return ToolResult(False, "Gizli pencere açabilen bir tarayıcı bulunamadı.")
+            result = _open_web(url, ctx, private=browser)
+            return ToolResult(True, "Gizli pencere açıldı. " + result.message, result.data) if result.ok else result
         if name == "open_url":
             url = _http_url(args["url"])
             if _url_confirmation(url, ctx.said_text) and not ctx.confirm("text", tool_label(name, args)):

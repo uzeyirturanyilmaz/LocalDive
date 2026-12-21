@@ -161,7 +161,7 @@ def test_verification_failures_block_third_click_even_if_screen_changes(monkeypa
 @pytest.mark.parametrize(("value", "address"), [
     ("https://mail.google.com/mail/u/0/#inbox", True), ("gmail.com\n", True), ("example.org", False),
 ])
-def test_address_bar_type_uses_open_url_only_for_browser_chrome(monkeypatch, value, address):
+def test_address_bar_type_navigates_in_place_only_for_browser_chrome(monkeypatch, value, address):
     world = FakeWorld()
     world.foreground.process = "chrome.exe"
     field = Element(17, "Adres ve arama çubuğu", "Edit", (200, 60, 1200, 110), in_document=not address)
@@ -177,12 +177,12 @@ def test_address_bar_type_uses_open_url_only_for_browser_chrome(monkeypatch, val
     script = [act("type", element=17, text=value)] + ([act("done")] if address else [])
     agent, sink, calls = make(script, world=world, subgoals=(), confirm=0.01)
     result = agent.run("Gmail'de taslak oluştur")
-    assert not calls
     if address:
-        assert opened == [("open_url", {"url": value.strip()})]
+        assert [a.keys for a, _ in calls] == [["ctrl", "l"]]  # same window: a private one stays private
+        assert opened == [("type_text", {"text": value.strip()})]
         assert "confirm" not in sink.types() and result.ok
     else:
-        assert not opened and result.steps[0].status == "declined"
+        assert not calls and not opened and result.steps[0].status == "declined"
 
 
 def test_reflection_and_block_after_two_unchanged_clicks():
@@ -718,3 +718,28 @@ def test_element_centre_used_when_coordinates_agree():
                            world=world, subgoals=())
     agent.run("ara")
     assert calls[0][1] == (200, 230)
+
+
+def test_a_group_under_the_point_does_not_block_a_field_click():
+    from localdive.agent.loop import _ground
+    from localdive.agent.uia import Element
+    action = Action("type", x=272, y=315, text="test@gmail.com", target="Kime")
+    group = Element(0, "Yeni İleti", "Group", (0, 0, 500, 500))
+    button = Element(0, "Vazgeç", "Button", (0, 0, 500, 500))
+    assert _ground(action, (300, 300), group, [], (1000, 1000), "")[2] == ""
+    assert "Vazgeç" in _ground(action, (300, 300), button, [], (1000, 1000), "")[2]
+
+
+def test_replan_written_into_text_is_understood():
+    raw = json.dumps({"observation": "o", "expectation": "e", "action": "replan", "x": 0, "y": 0, "element": 0,
+                      "text": json.dumps({"name": "replan", "args": {"plan": ["Spotify'ı aç", "Şarkıyı çal"]}})})
+    from localdive.agent.actions import parse_action
+    assert json.loads(parse_action(raw, "qwen3_rel1000").text) == ["Spotify'ı aç", "Şarkıyı çal"]
+
+
+def test_element_picked_by_id_is_trusted_even_with_a_translated_label():
+    from localdive.agent.loop import _ground
+    bar = Element(1, "Adres ve arama çubuğu", "Edit", (0, 0, 500, 40))
+    action = Action("type", x=268, y=122, text="youtube.com", target="address bar", element=1)
+    assert _ground(action, (100, 20), bar, [bar], (1000, 1000), "", bar)[2] == ""
+    assert _ground(action, (100, 20), bar, [bar], (1000, 1000), "", None)[2] != ""

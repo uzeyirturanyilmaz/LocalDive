@@ -11,7 +11,7 @@ import time
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from localdive.config import ROOT, load_settings
 from localdive.learning import Store
@@ -46,6 +46,11 @@ def check(task: dict, after: dict) -> bool:
                 return True
         return False
     if task_id == "gmail_draft":
+        query = parse_qs(urlsplit(url if "://" in url else "https://" + url).query) if url else {}
+        if query.get("tf") == ["cm"] or query.get("view") == ["cm"]:  # full-page draft: the fields are in the URL
+            return (query.get("to") == ["test@gmail.com"] and query.get("body") == ["merhaba"]
+                    and any(p in {"chrome.exe", "chrome"} for _, p in title)
+                    and ("gönder" in focused or "send" in focused))
         compose = any(marker in focused for marker in ("new message", "yeni ileti", "yeni mesaj"))
         return (any("gmail" in t for t, _ in title) and compose
                 and "test@gmail.com" in focused and re.search(r"\bmerhaba\b", focused) is not None

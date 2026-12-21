@@ -26,11 +26,12 @@ WALL_CLOCK_S = 300
 STOPPED = "Kullanıcı durdurdu"
 REPEATED = "Aynı eylem son 8 adımda 5 kez önerildi. Başka bir yol dene."
 # Facts a small model often gets wrong. Knowledge, not rules: the model still decides what to do.
-KNOWLEDGE = ("Useful facts: Chrome/Edge private (incognito, 'gizli') window = ctrl+shift+n; new tab = ctrl+t "
+KNOWLEDGE = ("Useful facts: Chrome/Edge private (incognito, 'gizli') window = ctrl+shift+n, or the open_private tool (optionally with a site); new tab = ctrl+t "
              "(ctrl+shift+t only reopens a closed tab); address bar = ctrl+l; "
              "web_search with site 'spotify' opens the Spotify app's search results for a song or artist; "
              "Windows Start search = win, then type the app name, then enter. In Spotify search results, start the top "
              "result with its own green play button, not the play/pause button in the bottom player bar. "
+             "To write an e-mail use compose_email: it opens a filled Gmail draft and never sends. "
              "To search Spotify use web_search with site 'spotify' instead of clicking its search box. "
              "Incognito (gizli) windows are not signed in: open Gmail and other accounts with the open_url tool, "
              "which uses the normal signed-in window. "
@@ -139,12 +140,18 @@ def _hit_label(hit):
     return f'"{hit.name}" ({hit.control_type})' if hit and hit.name else "(unlabeled area)"
 
 
-def _ground(action, point, hit, elements, size, said):
+_LEAF = {"Button", "SplitButton", "Hyperlink", "MenuItem", "TabItem", "ListItem", "TreeItem", "DataItem",
+         "CheckBox", "RadioButton", "ComboBox", "Edit"}
+
+
+def _ground(action, point, hit, elements, size, said, chosen=None):
     claim = _claim(action)
     ad_allowed = bool(hit and hit.ad and hit.name and policy.text_was_said(hit.name, said))
     unwanted_ad = bool(hit and hit.ad and not ad_allowed)
     if not unwanted_ad and (not claim or not hit or not hit.name or _name_score(claim, hit.name) >= 0.8):
         return point, hit, ""
+    if chosen is not None and hit and hit.name == chosen.name and not unwanted_ad:
+        return point, hit, ""  # picked by id and really there; the model often translates or paraphrases the label
     ranked = sorted(((_name_score(claim, e.name), e.id, e) for e in elements
                      if not e.ad and 0 <= e.center[0] < size[0] and 0 <= e.center[1] < size[1]), reverse=True)
     if ranked and ranked[0][0] >= 0.8 and (len(ranked) == 1 or ranked[0][0] - ranked[1][0] >= 0.08):
@@ -154,6 +161,8 @@ def _ground(action, point, hit, elements, size, said):
             return candidate.center, current, ""
     if unwanted_ad:
         return point, hit, f"At that point there is an ad: {_hit_label(hit)}. Pick an element id from the list."
+    if hit.control_type.removesuffix("Control") not in _LEAF:
+        return point, hit, ""  # a panel or group says nothing about the field inside it ("Yeni İleti" for "Kime")
     if not set(_label_words(claim)).intersection(_label_words(hit.name)):
         return point, hit, (f'At that point there is {_hit_label(hit)}, not "{claim}". '
                             "It may have scrolled or be another page. Pick an element id from the list.")
@@ -445,7 +454,7 @@ class Agent:
         self.events.emit("step", index=index, label=label, target=None)
 
         def confirm(kind, label):
-            return self._ask(kind, label, args.get("text", args.get("url")) if kind == "text" else None)
+            return self._ask(kind, label, args.get("text", "\n".join(map(str, args.values()))) if kind == "text" else None)
 
         ctx = tools.ToolContext(said, self.world, confirm)
         ctx._stopped = self._stop.is_set
@@ -744,7 +753,8 @@ class Agent:
                     goal = subgoals[sg] if subgoals else command
                     if screen_xy is not None:
                         screen_xy, hit, why = _ground(action, screen_xy, uia.element_at(*screen_xy),
-                                                     self.world.snapshot().elements, size, said)
+                                                     self.world.snapshot().elements, size, said,
+                                                     next((e for e in snap.elements if e.id == action.element), None))
                     ctx = self._policy_context(said, last_typed, goal, screen_xy, typing_click, hit=hit)
                     if action.kind in actions.POINTER and screen_xy is not None:
                         click_key = (action.kind, ctx.foreground.hwnd if ctx.foreground else None,
@@ -762,7 +772,9 @@ class Agent:
                     url = (tools.address_navigation(action.text, ctx.foreground, hit, use_focus=screen_xy is None)
                            if action.kind == "type" and not why else None)
                     if url:
-                        result = self._run_tool(index, "open_url", {"url": url}, said, goal)
+                        self.execute(Action("hotkey", keys=["ctrl", "l"]), None)
+                        self.sleep(0.2)
+                        result = self._run_tool(index, "type_text", {"text": url}, said, goal)
                         why = result.message
                         rec("executed" if result.ok else "failed")
                         if self._stop.is_set():
