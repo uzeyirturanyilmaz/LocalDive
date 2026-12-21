@@ -52,7 +52,8 @@ static class LocalDiveLauncher
         if (job != IntPtr.Zero)
         {
             var info = new ExtendedLimit();
-            info.Basic.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            // KILL_ON_JOB_CLOSE | BREAKAWAY_OK (for the detached model gateway).
+            info.Basic.LimitFlags = 0x2000 | 0x0800;
             SetInformationJobObject(job, 9, ref info, Marshal.SizeOf(typeof(ExtendedLimit)));
             AssignProcessToJobObject(job, Process.GetCurrentProcess().Handle);
         }

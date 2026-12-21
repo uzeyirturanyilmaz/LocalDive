@@ -2,18 +2,23 @@
 from __future__ import annotations
 
 import difflib
+import gc
 import os
 import queue
 import re
 import threading
 import time
 from collections import deque
+from functools import lru_cache
+from importlib.metadata import distribution
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlencode
 
 import numpy as np
 
 from .config import ROOT, Settings
+from .remote import GatewayConnection, gateway_url
 
 SR = 16000
 BLOCK = 512
@@ -126,11 +131,22 @@ def wake_split(text: str) -> tuple[bool, str]:
     return False, text
 
 
+@lru_cache(maxsize=1)
+def _vad_session():
+    # Load the packaged CPU model without importing faster-whisper/CTranslate2 on clients.
+    import onnxruntime
+
+    path = distribution("faster-whisper").locate_file("faster_whisper/assets/silero_vad_v6.onnx")
+    options = onnxruntime.SessionOptions()
+    options.inter_op_num_threads = options.intra_op_num_threads = 1
+    options.enable_cpu_mem_arena = False
+    options.log_severity_level = 4
+    return onnxruntime.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
+
+
 class _SileroVAD:
     def __init__(self):
-        from faster_whisper.vad import get_vad_model
-
-        self._session = get_vad_model().session
+        self._session = _vad_session()
         self.reset()
 
     def reset(self) -> None:
@@ -311,20 +327,15 @@ def _add_cuda_dlls() -> None:
         os.environ["PATH"] = str(p) + os.pathsep + os.environ["PATH"]
 
 
-class Speech:
-    def __init__(self, settings: Settings, on_partial: Callable[[str], None],
-                 on_final: Callable[[str, float], None], on_level: Callable[[float], None],
-                 *, on_speech_start: Callable[[], None] | None = None):
-        self.settings = settings
-        self.on_partial, self.on_final, self.on_level = on_partial, on_final, on_level
-        self.on_speech_start = on_speech_start
+class WhisperEngine:
+    def __init__(self):
         self._model = None
-        self._model_lock = threading.Lock()
-        self._mute_state = (False, 0)
-        self._stream = None
-        self._pipeline: _Stream | None = None
-        self._thread: threading.Thread | None = None
-        self._worker: threading.Thread | None = None
+        self._model_lock = threading.RLock()
+
+    def unload(self) -> None:
+        with self._model_lock:
+            self._model = None
+            gc.collect()
 
     # ---- model
     def load(self) -> None:
@@ -358,10 +369,10 @@ class Speech:
         except Exception:
             return {}
 
-    def _language(self, audio: np.ndarray) -> str:
+    def _language(self, audio: np.ndarray, languages) -> str:
         """The most likely language among the allowed ones (Turkish mode: tr/en; English mode: en only).
         Never a third language: Whisper sometimes heard Turkish as Russian."""
-        allowed = tuple(self.settings.languages) or ("tr",)
+        allowed = tuple(languages) or ("tr",)
         if len(allowed) == 1:
             return allowed[0]
         scores = self._language_probs(audio)
@@ -369,13 +380,13 @@ class Speech:
             return "tr"
         return max(allowed, key=lambda lang: scores.get(lang, 0.0))
 
-    def transcribe(self, audio: np.ndarray) -> tuple[str, str]:
-        self.load()
+    def transcribe(self, audio: np.ndarray, languages) -> tuple[str, str]:
         audio = np.asarray(audio, dtype=np.float32).flatten()
         with self._model_lock:
-            allowed = tuple(self.settings.languages) or ("tr",)
+            self.load()
+            allowed = tuple(languages) or ("tr",)
             if allowed[0] != "tr" or len(allowed) == 1:
-                lang = self._language(audio)
+                lang = self._language(audio, languages)
                 text, _ = self._run(audio, lang, 5, True)
                 return text, lang
             # Turkish mode. Long Turkish sentences are detected as tr with ~1.0, but short ones with an
@@ -392,11 +403,70 @@ class Speech:
                 return en_text, "en"
             return tr_text, "tr"
 
-    def _quick(self, audio: np.ndarray) -> tuple[str, str]:
+    def quick(self, audio: np.ndarray, languages) -> tuple[str, str]:
         with self._model_lock:
-            lang = self._language(audio)
+            self.load()
+            lang = self._language(audio, languages)
             text, _ = self._run(audio, lang, 1, False)
         return text, lang
+
+class RemoteEngine:
+    def __init__(self, settings: Settings):
+        self._gateway = GatewayConnection(gateway_url(settings), local_token=settings.role == "host")
+        self._lock = threading.Lock()
+
+    def load(self) -> None:
+        pass
+
+    def unload(self) -> None:
+        with self._lock:
+            self._gateway.close()
+
+    def _decode(self, audio, languages, mode, timeout):
+        query = urlencode({"mode": mode, "languages": ",".join(languages or ("tr",))})
+        pcm = (np.clip(np.asarray(audio).flatten(), -1, 1) * 32767).astype("<i2")
+        with self._lock:
+            result = self._gateway.request("/asr?" + query, body=pcm.tobytes(),
+                                           content_type="application/octet-stream", timeout=timeout)
+        return result["text"], result["lang"]
+
+    def transcribe(self, audio, languages):
+        return self._decode(audio, languages, "final", 20)
+
+    def quick(self, audio, languages):
+        return self._decode(audio, languages, "quick", 4)
+
+
+class Speech:
+    def __init__(self, settings: Settings, on_partial: Callable[[str], None],
+                 on_final: Callable[[str, float], None], on_level: Callable[[float], None],
+                 *, on_speech_start: Callable[[], None] | None = None):
+        self.settings = settings
+        self.on_partial, self.on_final, self.on_level = on_partial, on_final, on_level
+        self.on_speech_start = on_speech_start
+        self.engine = (WhisperEngine() if settings.role == "local" else RemoteEngine(settings))
+        self._mute_state = (False, 0)
+        self._stream = None
+        self._pipeline: _Stream | None = None
+        self._thread: threading.Thread | None = None
+        self._worker: threading.Thread | None = None
+
+    @property
+    def _model(self):
+        return self.engine._model
+
+    @_model.setter
+    def _model(self, model):
+        self.engine._model = model
+
+    def load(self) -> None:
+        self.engine.load()
+
+    def transcribe(self, audio: np.ndarray) -> tuple[str, str]:
+        return self.engine.transcribe(audio, self.settings.languages)
+
+    def _quick(self, audio: np.ndarray) -> tuple[str, str]:
+        return self.engine.quick(audio, self.settings.languages)
 
     # ---- mic loop
     def mute(self, flag: bool) -> None:
@@ -454,6 +524,8 @@ class Speech:
         for thread in (self._thread, self._worker):
             if thread is not None and thread is not threading.current_thread() and thread.ident is not None:
                 thread.join(timeout=5)
+        if isinstance(self.engine, RemoteEngine) and (self._worker is None or not self._worker.is_alive()):
+            self.engine.unload()
         self._thread = self._worker = self._pipeline = None
 
     @staticmethod
@@ -540,7 +612,7 @@ class Speech:
                 save_utterance(audio, text)
             else:
                 with pipeline.ready:
-                    if pipeline.closed or pipeline.active is not active:
+                    if pipeline.closed or pipeline.active is not active or pipeline.finals:
                         continue
                     display = active.update(text, lang, offset)
                 now = time.monotonic()

@@ -34,6 +34,7 @@ button{transition:transform .25s cubic-bezier(.32,.72,0,1),opacity .25s}
 #meta span{flex:1;flex-direction:column;white-space:nowrap;font-size:12px;display:flex;align-items:center;gap:10px}
 #meta span+span{border-left:1px solid #ffffff20}
 #meta svg{color:#83e6d2;width:18px;height:18px}
+#server{font-size:12px;color:#b6c5cc;margin:6px 0}
 .label{font-size:12px;color:#aebccc;padding:6px 10px 2px}
 .entry{width:100%;height:39px;padding:0 10px;gap:12px;text-align:left;display:flex;align-items:center}
 .entry svg{color:#c4cedd}
@@ -60,6 +61,7 @@ kbd{font:12px "Segoe UI";border:1px solid #ffffff50;border-radius:4px;padding:1p
 <header class="row"><span id="largeIcon" class="badge"></span><div class="fill"><b>LocalDive</b><div id="current">Boşta</div></div><span id="step"></span></header>
 <div class="actions row"><button id="stop" class="row">Durdur</button><button id="pause" class="row"></button></div>
 <div class="row" id="meta"></div>
+<div id="server" hidden></div>
 <div class="label">Model</div>
 <button class="entry model" data-model="qwen3-vl-8b" aria-pressed="false"><span>Kaliteli<small>Qwen3-VL 8B</small></span></button>
 <button class="entry model" data-model="gui-owl-1.5-4b" aria-pressed="false"><span>Hızlı<small>GUI-Owl 4B</small></span></button>
@@ -141,7 +143,13 @@ LD.handler=m=>{
  case 'state':{const n=keys.indexOf(m.state);if(n>=0){T.state=n;if(n<2){T.label='';T.plan=[]};refresh()};break}
  case 'plan':T.plan=m.steps||[];T.cur=m.current||0;T.label=T.plan[T.cur]||'';refresh();break
  case 'step':T.label=m.label||'';if(typeof m.index==='number')T.cur=m.index;refresh();break
- case 'status':T.model=m.model||T.model;if(m.language)T.language=m.language;T.latency=m.latency_ms;T.used=m.gpu_used_mb;T.total=m.gpu_total_mb;renderMeta();document.querySelectorAll('.language').forEach(b=>b.setAttribute('aria-pressed',b.dataset.language===T.language));break
+ case 'status':{
+  T.model=m.model||T.model;if(m.language)T.language=m.language;T.latency=m.latency_ms;T.used=m.gpu_used_mb;T.total=m.gpu_total_mb;renderMeta();document.querySelectorAll('.language').forEach(b=>b.setAttribute('aria-pressed',b.dataset.language===T.language))
+  const line=$('server')
+  line.hidden=m.role!=='client'&&m.role!=='host'
+  line.textContent='Model sunucusu: '+({ready:'bağlı',loading:'yükleniyor',offline:'ulaşılamıyor'}[m.server]||'ulaşılamıyor')
+  break
+ }
  case 'lessons':showLessons(m.items||m.lessons||[]);break
  case 'ui_conn':T.connected=!!m.connected;refresh();break
  case 'ui_startup':$('startup').setAttribute('aria-checked',!!m.enabled);break

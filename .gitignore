@@ -14,3 +14,4 @@ __pycache__/
 .cloudex-tmp*/
 /LocalDive.exe
 /launcher/localdive.ico
+/config/settings.json

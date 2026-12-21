@@ -1,4 +1,4 @@
-﻿"""LocalDive service: LLM + Speech + Agent + WebSocket server (ws://127.0.0.1:ws_port)."""
+"""LocalDive service: LLM + Speech + Agent + WebSocket server (ws://127.0.0.1:ws_port)."""
 from __future__ import annotations
 
 import asyncio
@@ -6,7 +6,6 @@ import collections
 import json
 import logging
 import re
-import subprocess
 import sys
 import threading
 import time
@@ -18,6 +17,8 @@ from . import protocol as P
 from .agent import executor
 from .config import ROOT, Settings, load_settings, save_settings
 from .intent import Route, answer, covers, detect_language, route, stop_requested
+from .llm import LLM, LLMError, nvidia_gpu
+from .remote import gateway_url
 from .tools import tool_label
 from .learning import reflect, select
 from .learning.store import Store
@@ -31,7 +32,6 @@ LISTEN_WINDOW_S = 8.0
 CONTINUE_S = 2.5
 STOPPED_TEXT = "Kullanıcı durdurdu"
 SESSION_SIZE = 8
-CREATE_NO_WINDOW = 0x08000000
 BROWSERS = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "chromium"}
 BROWSER_SITES = {"youtube": "youtube.com", "gmail": "mail.google.com", "spotify": "spotify.com"}
 
@@ -110,16 +110,6 @@ def _esc_pressed() -> bool:
     return bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
 
 
-def nvidia_gpu() -> tuple[int, int]:
-    try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, timeout=3, creationflags=CREATE_NO_WINDOW).stdout
-        used, total = out.strip().splitlines()[0].split(",")
-        return int(used), int(total)
-    except Exception:
-        return 0, 0
-
-
 class Service:
     def __init__(self, settings: Settings, llm, speech_factory: Callable, agent_factory: Callable,
                  store=None, esc_probe: Callable[[], bool] | None = None, gpu_probe: Callable = nvidia_gpu,
@@ -189,9 +179,18 @@ class Service:
         return self._state
 
     def status_msg(self) -> dict:
-        used, total = self.gpu_probe()
-        return {"type": P.STATUS, "model": self.settings.model, "latency_ms": int(self._last_latency),
-                "gpu_used_mb": used, "gpu_total_mb": total, "language": language_mode(self.settings)}
+        remote = self.settings.role in ("client", "host")
+        health = self.llm.remote_health() if remote else {}
+        if remote:
+            used, total = health.get("gpu_used_mb", 0), health.get("gpu_total_mb", 0)
+            server = {"ready": "ready", "loading": "loading", "unloaded": "loading"}.get(
+                health.get("models"), "offline")
+        else:
+            used, total = self.gpu_probe()
+            server = "ready"
+        return {"type": P.STATUS, "model": health.get("model", self.settings.model),
+                "latency_ms": int(self._last_latency), "gpu_used_mb": used, "gpu_total_mb": total,
+                "language": language_mode(self.settings), "role": self.settings.role, "server": server}
 
     # ------------------------------------------------------------------ EventSink (called from agent thread)
     def emit(self, type: str, **payload) -> None:
@@ -422,6 +421,8 @@ class Service:
                               "t_first_action": None})
 
     def _route_command(self, cmd: str, speech_end: float) -> None:
+        if self.settings.role in ("client", "host") and (error := self.llm.remote_error()):
+            raise LLMError(error)
         metrics = dict(intent=None, t_speech_end=speech_end, t_route_done=None, t_first_action=None)
         self._metrics = metrics
         try:
@@ -828,13 +829,12 @@ def main() -> None:
 
     from .agent.loop import Agent
     from .agent.world import World
-    from .llm import LLM
     from .speech import Speech
 
     settings = load_settings()
-    llm = LLM(settings)
+    llm = LLM(settings, base_url=gateway_url(settings) if settings.role in ("client", "host") else None)
     log.info("starting llm (%s)", settings.model)
-    llm.start()
+    llm.start_background()
     try:
         # Keep SQLite and its thread-local A/B assignments on the same thread.
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="learning-store") as store_executor, World() as world:

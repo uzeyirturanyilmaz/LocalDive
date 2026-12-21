@@ -10,10 +10,21 @@ import urllib.request
 from pathlib import Path
 
 from .config import ROOT, Settings
+from .remote import GatewayConnection, GatewayError, LOADING, OFFLINE
 
 DEFAULT_EXE = ROOT / "tools" / "llama.cpp" / "llama-server.exe"
 RESTARTING = "Model yeniden başlatılıyor"
 CREATE_NO_WINDOW = 0x08000000
+
+
+def nvidia_gpu() -> tuple[int, int]:
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=3, creationflags=CREATE_NO_WINDOW).stdout
+        used, total = out.strip().splitlines()[0].split(",")
+        return int(used), int(total)
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return 0, 0
 
 
 class LLMError(Exception):
@@ -24,21 +35,94 @@ class LLMError(Exception):
 
 class LLM:
     def __init__(self, settings: Settings, server_exe: Path | None = None, base_url: str | None = None,
-                 command: list[str] | None = None, log_path: Path | None = None, start_timeout: float = 300):
+                 command: list[str] | None = None, log_path: Path | None = None, start_timeout: float = 300,
+                 log_output: bool = True):
         """base_url given -> remote/external server, no process is managed.
         command overrides the server command line (tests)."""
         self.settings = settings
         self.server_exe = Path(server_exe) if server_exe else DEFAULT_EXE
         self.external = base_url is not None
-        self.base_url = (base_url or f"http://127.0.0.1:{settings.llm_port}").rstrip("/")
+        self.remote = self.external and settings.role in ("host", "client")
+        self.base_url = (base_url if self.external else f"http://127.0.0.1:{settings.llm_port}").rstrip("/")
         self._command = command
         self.log_path = log_path or ROOT / "logs" / "llama-server.log"
         self.start_timeout = start_timeout
+        self.log_output = log_output
         self.proc: subprocess.Popen | None = None
         self._log = None
         self._lock = threading.RLock()
         self._restarting = False
         self._stopped = False
+        self._health = {}
+        self._monitor_stop = threading.Event()
+        self._monitor = None
+
+    def _gateway(self):
+        return GatewayConnection(self.base_url, local_token=self.settings.role == "host")
+
+    def remote_health(self):
+        return self._health
+
+    def remote_error(self):
+        health = self.remote_health()
+        if not health:
+            return OFFLINE
+        if health["models"] == "ready":
+            return ""
+        return health.get("error") or LOADING
+
+    def _update_health(self, data):
+        if data.get("app") != "LocalDive" or data.get("models") not in ("unloaded", "loading", "ready", "error"):
+            raise GatewayError(OFFLINE)
+        if data.get("model") in self.settings.models:
+            self.settings.model = data["model"]
+        self._health = data
+
+    def start_background(self):
+        if not self.remote:
+            self.start()
+            return
+        with self._lock:
+            if self._monitor is not None and self._monitor.is_alive():
+                return
+            self._monitor_stop.clear()
+            self._monitor = threading.Thread(target=self._monitor_gateway, daemon=True, name="llm-keepalive")
+            self._monitor.start()
+
+    def _monitor_gateway(self):
+        conn = self._gateway()
+        keepalive_at = 0
+        try:
+            while not self._monitor_stop.is_set():
+                try:
+                    now = time.monotonic()
+                    if not self._health:
+                        data = conn.request("/wake", body=b"")
+                        keepalive_at = now + 60
+                    elif now >= keepalive_at:
+                        data = conn.request("/keepalive", body=b"")
+                        keepalive_at = now + 60
+                    else:
+                        data = conn.request("/health")
+                        if data.get("models") == "unloaded":
+                            data = conn.request("/wake", body=b"")
+                    self._update_health(data)
+                except GatewayError:
+                    self._health = {}
+                self._monitor_stop.wait(2)
+        finally:
+            conn.close()
+
+    def _remote_request(self, path, body, timeout):
+        conn = self._gateway()
+        try:
+            return conn.request(path, body=json.dumps(body).encode("utf-8"), timeout=timeout)
+        except GatewayError as exc:
+            if str(exc) == OFFLINE:
+                self._health = {}
+            raise LLMError(str(exc)) from exc
+        finally:
+            conn.close()
 
     # ---- process management
     def _build_command(self) -> list[str]:
@@ -49,12 +133,13 @@ class LLM:
                 "-c", str(self.settings.ctx), "--jinja", "--host", "127.0.0.1", "--port", str(self.settings.llm_port)]
 
     def _spawn(self) -> None:
-        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.log_output:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
         if self._log:
             try: self._log.close()
             except Exception: pass
-        self._log = open(self.log_path, "ab")
-        self.proc = subprocess.Popen(self._build_command(), stdout=self._log, stderr=subprocess.STDOUT,
+        self._log = open(self.log_path, "ab") if self.log_output else None
+        self.proc = subprocess.Popen(self._build_command(), stdout=self._log or subprocess.DEVNULL, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
 
     def _healthy(self) -> bool:
@@ -75,6 +160,17 @@ class LLM:
         raise LLMError("Model zamanında hazır olmadı")
 
     def start(self) -> None:
+        if self.remote:
+            self.start_background()
+            deadline = time.monotonic() + self.start_timeout
+            while time.monotonic() < deadline:
+                error = self.remote_error()
+                if not error:
+                    return
+                if self._health.get("models") == "error":
+                    raise LLMError(error)
+                self._monitor_stop.wait(0.25)
+            raise LLMError(self.remote_error() or LOADING)
         with self._lock:
             self._stopped = False
             if self.external:
@@ -87,6 +183,8 @@ class LLM:
             self._wait_ready()
 
     def _alive(self) -> bool:
+        if self.remote:
+            return not self.remote_error()
         if self.external:
             return self._healthy()
         return self.proc is not None and self.proc.poll() is None
@@ -127,6 +225,9 @@ class LLM:
 
     def stop(self) -> None:
         self._stopped = True
+        self._monitor_stop.set()
+        if self._monitor is not None:
+            self._monitor.join(timeout=4)
         with self._lock:
             self._kill()
             if self._log:
@@ -137,6 +238,9 @@ class LLM:
     def switch_model(self, name: str) -> None:
         if name not in self.settings.models:
             raise LLMError(f"Bilinmeyen model: {name}")
+        if self.remote:
+            self._update_health(self._remote_request("/model", {"name": name}, 4))
+            return
         with self._lock:
             self.settings.model = name
             if self.external:
@@ -158,8 +262,13 @@ class LLM:
                                      {"Content-Type": "application/json"})
         t = time.perf_counter()
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                data = json.loads(r.read())
+            if self.remote:
+                if error := self.remote_error():
+                    raise LLMError(error)
+                data = self._remote_request("/v1/chat/completions", body, timeout)
+            else:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    data = json.loads(r.read())
         except urllib.error.HTTPError as e:
             raise LLMError(f"Model hatası ({e.code})") from e
         except (urllib.error.URLError, ConnectionError, OSError, TimeoutError) as e:

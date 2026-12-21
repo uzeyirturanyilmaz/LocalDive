@@ -28,6 +28,9 @@ class Settings:
     auto_mini_s: int = 4
     max_steps: int = 40
     languages: tuple[str, ...] = ("tr", "en")
+    role: str = "local"
+    server_url: str = ""
+    server_port: int = 8770
 
     @property
     def current(self) -> ModelSpec:
