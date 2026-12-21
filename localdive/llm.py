@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import subprocess
 import threading
 import time
@@ -56,6 +57,9 @@ class LLM:
         self._health = {}
         self._monitor_stop = threading.Event()
         self._monitor = None
+        self._chat_condition = threading.Condition()
+        self._chat_gateway = self._gateway() if self.remote else None
+        self._chat_cancel = None
 
     def _gateway(self):
         return GatewayConnection(self.base_url, local_token=self.settings.role == "host")
@@ -85,6 +89,7 @@ class LLM:
         with self._lock:
             if self._monitor is not None and self._monitor.is_alive():
                 return
+            self._stopped = False
             self._monitor_stop.clear()
             self._monitor = threading.Thread(target=self._monitor_gateway, daemon=True, name="llm-keepalive")
             self._monitor.start()
@@ -92,23 +97,31 @@ class LLM:
     def _monitor_gateway(self):
         conn = self._gateway()
         keepalive_at = 0
+        failures = connection_failures = 0
         try:
             while not self._monitor_stop.is_set():
                 try:
                     now = time.monotonic()
                     if not self._health:
-                        data = conn.request("/wake", body=b"")
+                        data = conn.request("/wake", body=b"", timeout=5)
                         keepalive_at = now + 60
                     elif now >= keepalive_at:
-                        data = conn.request("/keepalive", body=b"")
+                        data = conn.request("/keepalive", body=b"", timeout=5)
                         keepalive_at = now + 60
                     else:
-                        data = conn.request("/health")
+                        data = conn.request("/health", timeout=5)
                         if data.get("models") == "unloaded":
-                            data = conn.request("/wake", body=b"")
+                            data = conn.request("/wake", body=b"", timeout=5)
                     self._update_health(data)
-                except GatewayError:
-                    self._health = {}
+                    failures = connection_failures = 0
+                except GatewayError as exc:
+                    failures += 1
+                    if isinstance(exc.__cause__, (ConnectionRefusedError, socket.gaierror)):
+                        connection_failures += 1
+                    else:
+                        connection_failures = 0
+                    if failures >= 3 or connection_failures >= 2:
+                        self._health = {}
                 self._monitor_stop.wait(2)
         finally:
             conn.close()
@@ -118,11 +131,35 @@ class LLM:
         try:
             return conn.request(path, body=json.dumps(body).encode("utf-8"), timeout=timeout)
         except GatewayError as exc:
-            if str(exc) == OFFLINE:
-                self._health = {}
             raise LLMError(str(exc)) from exc
         finally:
             conn.close()
+
+    def _remote_chat(self, body, timeout, cancel):
+        cancel = cancel if cancel is not None else threading.Event()
+        with self._chat_condition:
+            while self._chat_cancel is not None and not self._chat_cancel.is_set():
+                if cancel.is_set() or self._stopped:
+                    raise LLMError(OFFLINE)
+                self._chat_condition.wait(0.05)
+            if cancel.is_set() or self._stopped:
+                raise LLMError(OFFLINE)
+            if self._chat_cancel is not None:
+                # The old caller owns its socket until its cancellation unwinds.
+                self._chat_gateway = self._gateway()
+            conn = self._chat_gateway
+            self._chat_cancel = cancel
+        try:
+            return conn.request("/v1/chat/completions", body=body, timeout=timeout, cancel=cancel)
+        except GatewayError as exc:
+            raise LLMError(str(exc)) from exc
+        finally:
+            with self._chat_condition:
+                if cancel.is_set():
+                    conn.close()
+                if self._chat_cancel is cancel:
+                    self._chat_cancel = None
+                self._chat_condition.notify_all()
 
     # ---- process management
     def _build_command(self) -> list[str]:
@@ -225,9 +262,15 @@ class LLM:
 
     def stop(self) -> None:
         self._stopped = True
+        with self._chat_condition:
+            if self._chat_cancel is not None:
+                self._chat_cancel.set()
+            elif self._chat_gateway is not None:
+                self._chat_gateway.close()
+            self._chat_condition.notify_all()
         self._monitor_stop.set()
         if self._monitor is not None:
-            self._monitor.join(timeout=4)
+            self._monitor.join(timeout=6)
         with self._lock:
             self._kill()
             if self._log:
@@ -251,22 +294,24 @@ class LLM:
 
     # ---- inference
     def chat(self, messages: list[dict], schema: dict | None = None, max_tokens: int = 256,
-             timeout: float = 120, temperature: float = 0.0) -> tuple[str, dict]:
+             timeout: float = 120, temperature: float = 0.0,
+             *, cancel: threading.Event | None = None) -> tuple[str, dict]:
         if not self.external and (self._restarting or not self._alive()):
             self._restart_in_background()
             raise LLMError(RESTARTING)
         body = {"messages": messages, "temperature": temperature, "max_tokens": max_tokens, "cache_prompt": True}
         if schema is not None:
             body["response_format"] = {"type": "json_object", "schema": schema}
-        req = urllib.request.Request(self.base_url + "/v1/chat/completions", json.dumps(body).encode(),
-                                     {"Content-Type": "application/json"})
+        encoded = json.dumps(body).encode("utf-8")
         t = time.perf_counter()
         try:
             if self.remote:
                 if error := self.remote_error():
                     raise LLMError(error)
-                data = self._remote_request("/v1/chat/completions", body, timeout)
+                data = self._remote_chat(encoded, timeout, cancel)
             else:
+                req = urllib.request.Request(self.base_url + "/v1/chat/completions", encoded,
+                                             {"Content-Type": "application/json"})
                 with urllib.request.urlopen(req, timeout=timeout) as r:
                     data = json.loads(r.read())
         except urllib.error.HTTPError as e:

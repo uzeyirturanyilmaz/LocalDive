@@ -223,7 +223,7 @@ class Gateway(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    timeout = 25
+    timeout = 120
 
     def log_message(self, format, *args):
         pass

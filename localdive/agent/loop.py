@@ -215,16 +215,22 @@ class Agent:
                 f"Clickable elements of the focused window in NOW:\n{els or '  (none)'}")
 
     @staticmethod
-    def _png_b64(img: Image.Image) -> str:
+    def _image_url(img: Image.Image, role: str) -> str:
         buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        return base64.b64encode(buf.getvalue()).decode()
+        if role == "local":
+            img.save(buf, format="PNG")
+            mime = "image/png"
+        else:
+            img.convert("RGB").save(buf, format="JPEG", quality=85, subsampling=0, optimize=True)
+            mime = "image/jpeg"
+        return f"data:{mime};base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
     def _chat(self, messages, **kwargs):
-        """llm.chat that returns at once when the user stops: a step's model call takes 1-4 s, and
-        waiting for it made "Durdur" feel ignored (pressed three times). The abandoned request
-        finishes in the background."""
+        """Return promptly on stop and cancel a remote request owned by this call."""
         box: dict = {}
+        cancel = threading.Event()
+        if getattr(self.llm, "remote", False):
+            kwargs["cancel"] = cancel
 
         def call():
             try:
@@ -237,7 +243,10 @@ class Agent:
         while worker.is_alive():
             worker.join(0.05)
             if self._stop.is_set():
+                cancel.set()
                 raise _Stopped()
+        if self._stop.is_set():
+            raise _Stopped()
         if "error" in box:
             raise box["error"]
         return box["value"]
@@ -317,7 +326,7 @@ class Agent:
         img = frame.resize(SENT, Image.Resampling.LANCZOS) if frame.size != SENT else frame
         raw, _ = self._chat([{"role": "user", "content": [
             {"type": "text", "text": "NOW"},
-            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + self._png_b64(img)}},
+            {"type": "image_url", "image_url": {"url": self._image_url(img, self.settings.role)}},
             {"type": "text", "text": f"Task: {task}. Look at the screen. Is the task actually complete? "
              f"{feedback}Reply JSON {{complete: bool, evidence: str}}"},
         ]}], schema=VERIFY_SCHEMA, max_tokens=256)
@@ -472,7 +481,7 @@ class Agent:
             size = snap.frame.size
             seen = next((w for w in snap.windows if w.focused), None)  # the window the model is looking at
             img = snap.frame.resize(SENT, Image.Resampling.LANCZOS) if snap.frame.size != SENT else snap.frame
-            now_image = self._png_b64(img)
+            now_image = self._image_url(img, self.settings.role)
             missed.pop(index - 9, None)
             if pending is not None:
                 previous = records[-1]
@@ -513,7 +522,7 @@ class Agent:
             for label, encoded in (("BEFORE your last action", prev_image), ("NOW", now_image)):
                 if encoded is not None:
                     parts.extend([{"type": "text", "text": label},
-                                  {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}}])
+                                  {"type": "image_url", "image_url": {"url": encoded}}])
             parts.append({"type": "text", "text": "\n".join(context)})
             messages = [
                 {"role": "system", "content": SYSTEM},

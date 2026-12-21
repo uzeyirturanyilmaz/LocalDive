@@ -132,6 +132,82 @@ def test_transport_retries_only_before_response_bytes(partial_response):
             client.close()
 
 
+def test_transport_reconnects_after_stale_keepalive():
+    connections = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            connections.append(self.connection)
+            body = b'{"ok":true}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            if len(connections) == 1:
+                self.close_connection = True  # Idle peer closes without a Connection header.
+
+    with serving(ThreadingHTTPServer(("127.0.0.1", 0), Handler)) as port:
+        client = GatewayConnection(f"http://127.0.0.1:{port}")
+        try:
+            assert client.request("/health") == {"ok": True}
+            assert client.request("/health") == {"ok": True}
+            assert len(connections) == 2 and connections[0] is not connections[1]
+        finally:
+            client.close()
+
+
+@pytest.mark.parametrize(("errors", "online"), [
+    ([TimeoutError, TimeoutError, TimeoutError], [True, True, False]),
+    ([ConnectionRefusedError, ConnectionRefusedError], [True, False]),
+    ([socket.gaierror, socket.gaierror], [True, False]),
+    ([ConnectionRefusedError, TimeoutError, ConnectionRefusedError], [True, True, False]),
+    ([TimeoutError, None, TimeoutError, TimeoutError], [True, True, True, True]),
+])
+def test_poll_failure_threshold_and_chat_state(monkeypatch, errors, online):
+    llm = LLM(Settings(role="client"), base_url="http://example.test:8770")
+    health = {"app": "LocalDive", "models": "ready"}
+    responses = iter([None, *errors, None])
+    states = iter([True, *online, True])
+
+    def poll(path, *, timeout, **kwargs):
+        assert timeout == 5
+        if error := next(responses):
+            raise GatewayError(OFFLINE) from error()
+        return health
+
+    def chat(path, **kwargs):
+        assert path == "/v1/chat/completions"
+        return {"choices": [{"message": {"content": "pong"}}]}
+
+    def fail_chat(path, **kwargs):
+        raise GatewayError(OFFLINE)
+
+    def tick(interval):
+        assert interval == 2
+        expected = next(states)
+        assert bool(llm.remote_health()) is expected
+        if expected:
+            monkeypatch.setattr(llm._chat_gateway, "request", chat)
+            assert llm.chat([])[0] == "pong"
+            monkeypatch.setattr(llm._chat_gateway, "request", fail_chat)
+            with pytest.raises(LLMError, match=OFFLINE):
+                llm.chat([])
+            assert llm.remote_health() == health
+        finished = len(observed) == len(errors) + 1
+        if finished:
+            llm._monitor_stop.set()
+        observed.append(expected)
+        return finished
+
+    observed = []
+    monkeypatch.setattr(llm, "_gateway", lambda: SimpleNamespace(request=poll, close=lambda: None))
+    monkeypatch.setattr(llm._monitor_stop, "wait", tick)
+    llm._monitor_gateway()
+    assert observed == [True, *online, True]
+
+
 def test_role_settings_and_launcher(monkeypatch, tmp_path):
     settings = load_settings(tmp_path / "missing.json")
     assert (settings.role, settings.server_url, settings.server_port) == ("local", "", 8770)

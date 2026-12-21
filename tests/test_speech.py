@@ -181,7 +181,9 @@ def test_capture_continues_during_slow_asr(monkeypatch):
 
     monkeypatch.setattr(speech_module, "_SileroVAD", FakeVAD)
     monkeypatch.setattr("sounddevice.InputStream", Microphone)
-    s = Speech(load_settings(), on_partial, on_final, on_level,
+    from localdive.config import Settings
+
+    s = Speech(Settings(), on_partial, on_final, on_level,
                on_speech_start=lambda: starts.append(len(finals)))
     s._model = FakeASR()
     s.start()

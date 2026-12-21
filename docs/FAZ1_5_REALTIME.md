@@ -1,11 +1,11 @@
-# LocalDive Faz 1.5 — Real-time assistant (merged Claude + GPT-6.3 astra design, 2026-12-20)
+# LocalDive Faz 1.5 — Real-time assistant (2026-12-20)
 
-User problems after live use: every utterance became a desktop task ("can you hear me?" ran the agent); weak on open-ended/creative requests; slower than expected. Goal: Skydive-like feel — listen while the user talks, prepare, answer/act right after they stop. Sources: `docs/ideas_claude_realtime.md` (Claude) and astra's review (summarised here).
+User problems after live use: every utterance became a desktop task ("can you hear me?" ran the agent); weak on open-ended/creative requests; slower than expected. Goal: Skydive-like feel — listen while the user talks, prepare, answer/act right after they stop.
 
 ## Principles
 - Conversational assistant with desktop automation as one capability (not a desktop bot with a mic).
 - Deterministic direct tools first, vision clicking only as fallback.
-- Prepare while the user talks, but **no side effects before the utterance is committed** (astra; stricter than Claude's draft).
+- Prepare while the user talks, but **no side effects before the utterance is committed**.
 - Human-like reasoning over rigid rules; safety confirmations stay hard (see AGENTS.md).
 - Measure from day one: speech-end→first audio, speech-end→first action, completion time, false actions (p50/p95).
 

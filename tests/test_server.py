@@ -1,7 +1,6 @@
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import socket
 import threading
 import time
 from contextlib import contextmanager
@@ -9,6 +8,7 @@ from contextlib import contextmanager
 import numpy as np
 import pytest
 
+from localdive.agent.loop import Agent, _Stopped
 from localdive.config import Settings
 from localdive.llm import LLM
 from localdive.remote import gateway_url
@@ -179,7 +179,7 @@ def test_final_overtakes_queued_quick(host):
     assert order == ["first", "final", "second"]
 
 
-def test_proxy_and_disconnect(host, monkeypatch, tmp_path):
+def test_proxy_keepalive_and_agent_disconnect(host, monkeypatch, tmp_path):
     received, cancelled = threading.Event(), threading.Event()
 
     class Upstream(BaseHTTPRequestHandler):
@@ -199,7 +199,9 @@ def test_proxy_and_disconnect(host, monkeypatch, tmp_path):
 
     with serving(ThreadingHTTPServer(("127.0.0.1", 0), Upstream)) as upstream:
         host.settings.llm_port = upstream
-        with serving(Gateway(host, "secret", port=0)) as port:
+        gateway = Gateway(host, "secret", port=0)
+        assert gateway.RequestHandlerClass.timeout == 120
+        with serving(gateway) as port:
             assert hit(port, CHAT, method="POST", body=CHAT_BODY, headers=TOKEN)[1]["choices"]
             token = tmp_path / "server_token"
             token.write_text("secret", encoding="utf-8")
@@ -208,17 +210,32 @@ def test_proxy_and_disconnect(host, monkeypatch, tmp_path):
             llm = LLM(settings, base_url=gateway_url(settings), start_timeout=3)
             try:
                 llm.start()
-                assert llm.chat([{"role": "user", "content": "test"}])[0] == "pong"
+                message = [{"role": "user", "content": "test"}]
+                assert llm.chat(message)[0] == "pong"
+                chat_socket = llm._chat_gateway.connection.sock
+                assert llm.chat(message)[0] == "pong"
+                assert llm._chat_gateway.connection.sock is chat_socket
+
+                agent = Agent(llm, settings, None)
+
+                def stop_agent():
+                    if received.wait(3):
+                        agent.stop()
+
+                stopper = threading.Thread(target=stop_agent)
+                stopper.start()
+                try:
+                    with pytest.raises(_Stopped):
+                        agent._chat([{"role": "user", "content": "wait"}], timeout=3)
+                    assert llm.chat(message, timeout=2)[0] == "pong"
+                    assert llm._chat_gateway.connection.sock is not chat_socket
+                    assert cancelled.wait(2)
+                finally:
+                    stopper.join(3)
                 llm.switch_model("second")
                 assert llm.remote_health()["model"] == "second"
             finally:
                 llm.stop()
-            with socket.create_connection(("127.0.0.1", port)) as sock:
-                body = CHAT_BODY.replace(b"test", b"wait")
-                sock.sendall((f"POST {CHAT} HTTP/1.1\r\nHost: localhost\r\nX-LocalDive-Token: secret\r\n"
-                              f"Content-Length: {len(body)}\r\n\r\n").encode() + body)
-                assert received.wait(2)
-            assert cancelled.wait(2)
 
 
 @pytest.mark.parametrize(("path", "body", "headers"), [

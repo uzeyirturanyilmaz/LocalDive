@@ -1,14 +1,16 @@
+import base64
+import io
 import json
 import threading
 import time
 from types import SimpleNamespace
 
 import pytest
-from PIL import Image
+from PIL import Image, JpegImagePlugin
 
 from localdive import tools
 from localdive.agent import executor, uia
-from localdive.agent.loop import REPEATED, STOPPED, STUCK, Agent
+from localdive.agent.loop import REPEATED, SENT, STOPPED, STUCK, Agent
 from localdive.agent.types import Action
 from localdive.agent.uia import Element
 from localdive.agent.world import Snapshot, WindowInfo
@@ -133,13 +135,19 @@ def test_dead_loop_hard_block(element):
     assert REPEATED in prompt(agent, 9)
 
 
-def test_two_images_after_first_step():
+@pytest.mark.parametrize(("role", "mime", "format"), [
+    ("local", "image/png", "PNG"),
+    ("client", "image/jpeg", "JPEG"),
+    ("host", "image/jpeg", "JPEG"),
+])
+def test_two_images_after_first_step(role, mime, format):
     world = FakeWorld()
 
     def execute(action, xy):
         world.img = Image.new("RGB", world.img.size, "white")
 
     agent, _, _ = make([act("click"), act("done")], world=world, execute=execute, subgoals=())
+    agent.settings.role = role
     result = agent.run("x")
     first, second = [message[1]["content"] for message in agent.llm.messages]
     assert result.ok and result.steps[0].screen_changed
@@ -148,6 +156,13 @@ def test_two_images_after_first_step():
     assert first[0]["text"] == second[2]["text"] == "NOW"
     assert second[0]["text"] == "BEFORE your last action"
     assert second[1] == first[1] and second[3] != first[1]
+    for part in (first[1], second[3], agent.llm.verifications[-1][0]["content"][1]):
+        header, data = part["image_url"]["url"].split(",", 1)
+        assert header == f"data:{mime};base64"
+        with Image.open(io.BytesIO(base64.b64decode(data))) as decoded:
+            assert decoded.format == format and decoded.size == SENT
+            if format == "JPEG":
+                assert JpegImagePlugin.get_sampling(decoded) == 0
 
 
 def test_reflection_uses_model_observation_when_screen_changes():
