@@ -18,6 +18,7 @@ from ..wire import jpeg_url
 
 WALL_CLOCK_S = 3600
 DECLINED = "Onay verilmedi; durdum."
+UNCHANGED = " Ekranda hiçbir şey değişmedi."
 WINDOW_CHANGED = "Ön plandaki pencere değişti. Dizinin kalan adımları uygulanmadı."
 POINT_ACTIONS = brake.CLICK | {"mouse_up", "hover"}
 LABELS = {
@@ -327,6 +328,16 @@ class Pilot(RunControl):
                 return
         self._restless = True  # a video, an animation: never still
 
+    def _moved_since(self, before):
+        """"Nothing changed" is told to the model only after the screen had a fair chance to react."""
+        deadline = time.monotonic() + 0.6
+        while not (moved := screen.touched(before, self._frame())) and time.monotonic() < deadline:
+            self._wait(0.06)
+            if screen.touched(before, self._frame()):
+                self._settle()
+                return True
+        return moved
+
     def _review(self, action, said, point, previous_click):
         snap = self.world.snapshot()
         foreground = snap.foreground
@@ -424,7 +435,7 @@ class Pilot(RunControl):
                             pass
                     more = i < len(actions) - 1 and action.kind != "drag"
                     self._settle(between=more)
-                    moved = True if more else screen.touched(before, self._frame())
+                    moved = True if more else self._moved_since(before)
                     if completed is False:
                         status, reason = "blocked", "Hedef pencere değişti. Eylem tamamlanmadı."
                     else:
@@ -444,7 +455,7 @@ class Pilot(RunControl):
                 refusal = True
                 break
             if action.kind not in {"wait", "note"}:
-                feedback.append(label + " uygulandı." + (" Ekranda hiçbir şey değişmedi." if moved is False else ""))
+                feedback.append(label + " uygulandı." + (UNCHANGED if moved is False else ""))
             window = _window_id(self.world.snapshot().foreground)
             expected_change = action.kind in hands.CLICKS or action.kind == "mouse_up" or (
                 action.kind in {"hotkey", "key_down", "key_up"} and bool({"enter", "win"} & set(action.keys))) or (
@@ -472,10 +483,13 @@ class Pilot(RunControl):
         frame = self._frame()
         did = "\n".join(f"- {LABELS.get(r.action.kind, r.action.kind)}"
                         + (f" · {r.action.target}" if r.action.target else "")
+                        + (f" at ({r.action.x}, {r.action.y})" if r.action.x is not None else "")
                         + (f": {r.action.text.strip()[:60]}" if r.action.text else "")
                         + (f": {'+'.join(r.action.keys)}" if r.action.keys else "")
                         for r in records if r.status in {"executed", "confirmed"})[-1500:]
         text = (f"Task given by the user: {command.split(chr(10), 1)[0]}\n\nEverything that was really done:\n{did}\n\n"
+                "Positions run from (0, 0) top left to (999, 999) bottom right; when several things share a name, they tell which "
+                "one was used.\n"
                 "Look at the current Windows screen. Was the whole task done? Judge only by the actions listed and what is "
                 "visible. An open context menu, an unsaved form or a missing step means it is not done. A page may carry "
                 "another title than the user's word for it. Information read earlier on a page that is no longer visible "
@@ -514,6 +528,7 @@ class Pilot(RunControl):
                 raw, timings = self._gaze_chat(messages, frame, watch=looks < LATE_LOOKS and not self._restless)
             except _ScreenMoved:
                 looks += 1
+                feedback = feedback.replace(UNCHANGED, "")
                 self._trace(told="ekran sonradan değişti", seconds=round(time.monotonic() - asked, 2))
                 self._settle()
                 continue
